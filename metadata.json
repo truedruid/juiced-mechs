@@ -1,0 +1,6 @@
+{
+  "name": "CloverPit Overdrive",
+  "description": "High-roller rogue-slot arena blending Balatro shop rolls, Path of Exile Vaal loot beams, Ball x Pit ricochets, and Genshin-style elemental floor reactions.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
