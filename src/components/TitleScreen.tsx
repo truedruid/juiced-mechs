@@ -42,7 +42,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </svg>
           <div>
             <h1 className="font-display text-4xl md:text-6xl font-extrabold tracking-tight text-white hud-stroke text-balance leading-[1.02]">
-              CloverPit Overdrive
+              juiced survivorslike
             </h1>
           </div>
         </div>
