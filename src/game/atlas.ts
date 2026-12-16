@@ -13,6 +13,8 @@ export interface AtlasMapNode {
   wildMutationBonus: number;
   enemyHpMult: number;
   enemySpdMult: number;
+  portalTimer: number;
+  roadblockFreq: number;
   corrupted: boolean;
   rarity: 'NORMAL' | 'RARE' | 'CORRUPTED_8MOD';
   bossMod: BossModId;
@@ -20,13 +22,13 @@ export interface AtlasMapNode {
 }
 
 const BIOME_NAMES: Record<AtlasBiome, string> = {
-  VERDANT_FEN: 'Verdant Fen',
-  ASHEN_CALDERA: 'Ashen Caldera',
-  OBSIDIAN_VAULT: 'Obsidian Vault',
+  VERDANT_FEN: 'Coolant Pipeline',
+  ASHEN_CALDERA: 'Oil Junkyard',
+  OBSIDIAN_VAULT: 'Storm Realm',
 };
 
-const MAP_PREFIXES = ['Seething', 'Gilded', 'Feral', 'Storm-Torn', 'Vaal-Touched', 'Cursed'];
-const MAP_SUFFIXES = ['of Twin Kings', 'of Overgrowth', 'of Endless Greed', 'of Mutation', 'of Shattered Mirrors'];
+const MAP_PREFIXES = ['Hyper', 'Gilded', 'Feral', 'Storm-Torn', 'Vaal-Touched', 'Nitro'];
+const MAP_SUFFIXES = ['of Twin Guardians', 'of Overdrive', 'of Vault Greed', 'of Core Splice', 'of Shattered Mirrors'];
 
 export function generateAtlasMap(tier: number, rng: RngFn, forcedBiome?: AtlasBiome): AtlasMapNode {
   const biomes: AtlasBiome[] = ['VERDANT_FEN', 'ASHEN_CALDERA', 'OBSIDIAN_VAULT'];
@@ -42,10 +44,12 @@ export function generateAtlasMap(tier: number, rng: RngFn, forcedBiome?: AtlasBi
     wildMutationBonus: 0.15 + (clampedTier - 1) * 0.05,
     enemyHpMult: Number((1 + (clampedTier - 1) * 0.24).toFixed(2)),
     enemySpdMult: Number((1 + (clampedTier - 1) * 0.04).toFixed(2)),
+    portalTimer: Math.max(14, 24 - Math.floor(clampedTier * 0.7)),
+    roadblockFreq: Number((1 + (clampedTier - 1) * 0.08).toFixed(2)),
     corrupted: false,
     rarity: 'NORMAL',
     bossMod: 'NONE',
-    affixes: ['Base Atlas Sector'],
+    affixes: ['Base AcceleRealm Track'],
   };
 }
 
@@ -68,26 +72,28 @@ export function alchOrChaosMap(node: AtlasMapNode, rng: RngFn): AtlasMapNode {
     wildMutationBonus: Number((0.25 + node.tier * 0.06).toFixed(2)),
     enemyHpMult: Number((1 + (node.tier - 1) * 0.24 + 0.18).toFixed(2)),
     enemySpdMult: Number((1 + (node.tier - 1) * 0.04 + 0.06).toFixed(2)),
+    portalTimer: Math.max(12, node.portalTimer - 2),
+    roadblockFreq: Number((node.roadblockFreq + 0.2).toFixed(2)),
     bossMod: pickedMod,
     affixes: [
-      `+${Math.round(packBonus * 100)}% Monster Pack Size`,
-      `+${Math.round(iiqBonus * 100)}% Loot Beam & Egg Drop Rate`,
+      `+${Math.round(packBonus * 100)}% Pursuer Pack Size`,
+      `+${Math.round(iiqBonus * 100)}% Loot Beam & Zoid Core Rate`,
       pickedMod === 'VOLATILE_NOVA'
-        ? 'Overlord pulses faster Elemental Novas'
+        ? 'Guardian leaks faster Elemental Novas'
         : pickedMod === 'ELITE_PACKS'
-        ? 'Extra Armored Chargers in every wave'
-        : 'Wild Strays spawn with Guaranteed Mutations',
+        ? 'Extra Enforcer Roadblocks on track'
+        : 'Feral Zoids spawn with Guaranteed Mutations',
     ],
   };
 }
 
 export function vaalCorruptMap(node: AtlasMapNode, rng: RngFn): { node: AtlasMapNode; outcome: string } {
   if (node.corrupted) {
-    return { node, outcome: 'Map is already Vaal-Corrupted.' };
+    return { node, outcome: 'Realm is already Vaal-Corrupted.' };
   }
   const roll = rng();
   if (roll < 0.45) {
-    // 8-Mod Vaal Corruption! Massive IIQ & Twin Overlords
+    // 8-Mod Vaal Corruption! Massive IIQ & Twin Guardians
     const nextTier = Math.min(10, node.tier + 1);
     const corrupted: AtlasMapNode = {
       ...node,
@@ -100,15 +106,17 @@ export function vaalCorruptMap(node: AtlasMapNode, rng: RngFn): { node: AtlasMap
       wildMutationBonus: 1.0,
       enemyHpMult: Number((node.enemyHpMult * 1.22).toFixed(2)),
       enemySpdMult: Number((node.enemySpdMult * 1.08).toFixed(2)),
+      portalTimer: Math.max(10, node.portalTimer - 4),
+      roadblockFreq: Number((node.roadblockFreq + 0.35).toFixed(2)),
       bossMod: 'TWIN_OVERLORDS',
       affixes: [
-        '8-MOD CORRUPTED ATLAS MAP',
+        '8-MOD CORRUPTED REALM',
         '+42% Pack Size · +65% Loot Quantity',
-        'Twin Overlords guard the Extraction Portal',
-        'Wild Strays guarantee Mutant Genes',
+        'Twin Realm Guardians guard the Extraction Portal',
+        'Feral Zoids guarantee Mutant Cores',
       ],
     };
-    return { node: corrupted, outcome: '8-MOD VAAL MAP! +1 Tier & Twin Overlords unlocked!' };
+    return { node: corrupted, outcome: '8-MOD VAAL REALM! +1 Tier & Twin Guardians unlocked!' };
   }
 
   // Vaal Surge: Huge quantity & speed without twin boss
@@ -121,10 +129,12 @@ export function vaalCorruptMap(node: AtlasMapNode, rng: RngFn): { node: AtlasMap
     iiqMult: Number((node.iiqMult + 0.4).toFixed(2)),
     wildMutationBonus: Number(Math.min(1, node.wildMutationBonus + 0.35).toFixed(2)),
     enemyHpMult: Number((node.enemyHpMult * 1.12).toFixed(2)),
+    portalTimer: Math.max(11, node.portalTimer - 2),
+    roadblockFreq: Number((node.roadblockFreq + 0.2).toFixed(2)),
     bossMod: node.bossMod === 'NONE' ? 'VOLATILE_NOVA' : node.bossMod,
     affixes: [
-      'Vaal-Corrupted Map (+40% Loot Quantity)',
-      '+25% Pack Size · +35% Mutant Wild Rate',
+      'Vaal-Corrupted Realm (+40% Loot Quantity)',
+      '+25% Pack Size · +35% Mutant Zoid Rate',
     ],
   };
   return { node: surged, outcome: 'VAAL CORRUPTED! +40% Loot & +25% Pack Size!' };

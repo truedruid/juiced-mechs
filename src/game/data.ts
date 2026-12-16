@@ -14,7 +14,7 @@ export interface WeaponDef {
   pierce: number;
   knockback: number;
   color: string;
-  shape: 'ORB' | 'MALLET' | 'BOLT' | 'ARROW' | 'RING' | 'SCYTHE' | 'SPEAR' | 'SHIELD';
+  shape: 'ORB' | 'MALLET' | 'BOLT' | 'ARROW' | 'RING' | 'SCYTHE' | 'SPEAR' | 'SHIELD' | 'BLADE';
 }
 
 export const CONFIG = {
@@ -155,10 +155,10 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
   },
   aegis_shield: {
     id: 'aegis_shield',
-    name: 'Aegis Shield',
+    name: 'Ram Bumper',
     cost: 4,
     element: 'PHYSICAL',
-    role: '5× Enemy & Wall Rebound',
+    role: 'Parry & 5× Pinball Tail-Ram',
     baseDmg: 22,
     cd: 0.88,
     speed: 450,
@@ -167,6 +167,21 @@ export const WEAPON_DEFS: Record<string, WeaponDef> = {
     knockback: 165,
     color: '#38bdf8',
     shape: 'SHIELD',
+  },
+  heavy_blade: {
+    id: 'heavy_blade',
+    name: 'Heavy Blade Rig',
+    cost: 5,
+    element: 'PHYSICAL',
+    role: 'Hold Cleave · Cyclone · Flicker',
+    baseDmg: 32,
+    cd: 0.78,
+    speed: 420,
+    bounces: 0,
+    pierce: 6,
+    knockback: 210,
+    color: '#f59e0b',
+    shape: 'BLADE',
   },
 };
 
@@ -244,6 +259,30 @@ export const RELIC_POOL: RelicDef[] = [
     inspiration: 'Hades / PoE',
     desc: '+1 Projectile Count for all manual weapons, auto-weapons, and allies.',
   },
+  {
+    id: 'hydroplane_chip',
+    name: 'Hydroplane Chip',
+    inspiration: 'AcceleRacers',
+    desc: 'WetSlip -> HydroplaneSpeed (+38% speed on Water) & water wake on dash.',
+  },
+  {
+    id: 'oil_wake_chip',
+    name: 'Oil Wake Chip',
+    inspiration: 'AcceleRacers',
+    desc: 'Dashing leaves slick Oil pools; igniting Oil grants +35% reaction damage.',
+  },
+  {
+    id: 'phase_shortcut',
+    name: 'Phase Shortcut',
+    inspiration: 'AcceleRacers',
+    desc: 'Self-Shock / Overload surges refund 50% Dash & Phase Lance cooldowns.',
+  },
+  {
+    id: 'ram_thruster',
+    name: 'Nitro Ram Thruster',
+    inspiration: 'Zoids × PoE',
+    desc: 'Disables auto Plasma Bolts for 3× Dash-Ram & Tail-Ram bowling damage.',
+  },
 ];
 
 export interface TierDef {
@@ -255,22 +294,22 @@ export interface TierDef {
 }
 
 export const TIERS: Record<number, TierDef> = {
-  1: { tier: 1, name: 'Copper Chip', baseVal: 14, color: '#94a3b8', tag: 'T1' },
-  2: { tier: 2, name: 'Emerald Token', baseVal: 32, color: '#10b981', tag: 'T2' },
-  3: { tier: 3, name: 'Sapphire Relic', baseVal: 74, color: '#38bdf8', tag: 'T3' },
-  4: { tier: 4, name: 'Exalted Slab', baseVal: 175, color: '#f59e0b', tag: 'T4' },
-  5: { tier: 5, name: 'Divine Jackpot', baseVal: 410, color: '#f97316', tag: 'T5' },
-  6: { tier: 6, name: 'Mirror Shard', baseVal: 940, color: '#ef4444', tag: 'T6' },
-  7: { tier: 7, name: 'Kalandra Crown', baseVal: 2250, color: '#fde047', tag: 'T7' },
+  1: { tier: 1, name: 'Scrap Alloy', baseVal: 14, color: '#94a3b8', tag: 'T1' },
+  2: { tier: 2, name: 'Organoid Core', baseVal: 32, color: '#10b981', tag: 'T2' },
+  3: { tier: 3, name: 'Nitro Chassis', baseVal: 74, color: '#38bdf8', tag: 'T3' },
+  4: { tier: 4, name: 'Zoid Frame', baseVal: 175, color: '#f59e0b', tag: 'T4' },
+  5: { tier: 5, name: 'AcceleReactor', baseVal: 410, color: '#f97316', tag: 'T5' },
+  6: { tier: 6, name: 'Blade Liger Plate', baseVal: 940, color: '#ef4444', tag: 'T6' },
+  7: { tier: 7, name: 'Apex Sovereign Core', baseVal: 2250, color: '#fde047', tag: 'T7' },
 };
 
 export const AFFIXES = [
-  'of Fortune',
+  'of Hydroplaning',
   'of Overload',
   'of Ricochet',
-  'of Greed',
-  'of Velocity',
-  'of the Pit',
+  'of Heist Greed',
+  'of Nitro Velocity',
+  'of Vaal Ram',
 ];
 
 export interface ForgeItem {

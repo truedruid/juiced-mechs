@@ -1,7 +1,6 @@
 import React from 'react';
-import { Pause, RotateCcw, Volume2, VolumeX, Crosshair, Sparkles, Swords } from 'lucide-react';
-import { ElemTool } from '../game/data';
-import { PlayerArmId } from '../game/engine';
+import { ElemTool, ElementType } from '../game/data';
+import { EnemyArchetype, PlayerArmId } from '../game/engine';
 
 export interface HudSnapshot {
   hp: number;
@@ -26,9 +25,12 @@ export interface HudSnapshot {
   activeTool: ElemTool;
   toolCooldowns: Record<ElemTool, number>;
   dashCd: number;
+  dashCharges: number;
+  dashMaxCharges: number;
   burstCd: number;
   snareCd: number;
   weaponsCount: number;
+  weaponLabels: string[];
   relicsCount: number;
   petsCount: number;
   unionsCount: number;
@@ -36,250 +38,468 @@ export interface HudSnapshot {
   bossDefeated: boolean;
   streak: number;
   streakMult: number;
+  enemiesCount: number;
+  modeName: string;
+  isTrainingRange: boolean;
+  rollingDps: number;
+  peakHit: number;
+  reactionsTotal: number;
+  reactionBreakdown: {
+    steam: number;
+    transmute_oil: number;
+    ignite_pool: number;
+    shock_pool: number;
+    overload: number;
+  };
+  isHeistRacer: boolean;
+  heistPhase: 'RACE' | 'VAULT' | 'HEIST_LOUD' | 'EXTRACT';
+  heatLevel: number;
+  portalCountdown: number;
+  trackSpeedKmh: number;
+  overdriveCharge: number;
+  anchorCd: number;
+  nextAnchorKind: 'conductive_spike' | 'oil_drum';
+}
+
+export interface SandboxControls {
+  open: boolean;
+  godMode: boolean;
+  timeScale: number;
+  simPaused: boolean;
+  dummyArmor: boolean;
+  dummyShield: boolean;
+  dummyWeakness: 'NONE' | ElementType;
+  onToggleOpen: () => void;
+  onToggleGod: () => void;
+  onSetTimeScale: (scale: number) => void;
+  onToggleSimPause: () => void;
+  onStepFrame: () => void;
+  onSpawnEnemy: (kind: EnemyArchetype) => void;
+  onClearEnemies: () => void;
+  onPaintFloor: (kind: 'water' | 'oil' | 'fire' | 'shock' | 'clear') => void;
+  onHeal: () => void;
+  onGrantResources: () => void;
+  onGiveWeapon: () => void;
+  onDropEgg: () => void;
+  onTriggerDraft: () => void;
+  onToggleDummyArmor: () => void;
+  onToggleDummyShield: () => void;
+  onCycleDummyWeakness: () => void;
+  onSpawnDummySwarm: () => void;
+  onResetRange: () => void;
+  onResetMetrics: () => void;
 }
 
 interface PlayingHudProps {
   hud: HudSnapshot;
   audioEnabled: boolean;
+  sandbox: SandboxControls;
   onSelectTool: (tool: ElemTool) => void;
   onCycleArm: () => void;
   onTriggerDash: () => void;
   onTriggerBurst: () => void;
   onTriggerSnare: () => void;
+  onDeployAnchor: () => void;
   onExtractPortal: () => void;
+  onOpenMenu: () => void;
+  onOpenHideout: () => void;
   onToggleMute: () => void;
-  onPause: () => void;
   onRestart: () => void;
 }
 
-const TOOL_ITEMS: Array<{ id: ElemTool; keyLabel: string; name: string; role: string; activeRing: string }> = [
-  { id: 'water', keyLabel: '1', name: 'Water', role: 'Wet · Slip', activeRing: 'border-sky-400 bg-sky-950/80 text-sky-100' },
-  { id: 'oil', keyLabel: '2', name: 'Oil', role: 'Transmute', activeRing: 'border-purple-400 bg-purple-950/80 text-purple-100' },
-  { id: 'fire', keyLabel: '3', name: 'Fire', role: 'Ignite', activeRing: 'border-orange-400 bg-orange-950/80 text-orange-100' },
-  { id: 'shock', keyLabel: '4', name: 'Shock', role: 'Overload', activeRing: 'border-yellow-400 bg-yellow-950/80 text-yellow-100' },
+const TOOLS: Array<{ id: ElemTool; key: string; label: string }> = [
+  { id: 'water', key: '1', label: 'Water' },
+  { id: 'oil', key: '2', label: 'Oil' },
+  { id: 'fire', key: '3', label: 'Fire' },
+  { id: 'shock', key: '4', label: 'Shock' },
 ];
 
 export const PlayingHud: React.FC<PlayingHudProps> = ({
   hud,
   audioEnabled,
+  sandbox,
   onSelectTool,
   onCycleArm,
   onTriggerDash,
   onTriggerBurst,
   onTriggerSnare,
+  onDeployAnchor,
   onExtractPortal,
+  onOpenMenu,
+  onOpenHideout,
   onToggleMute,
-  onPause,
   onRestart,
 }) => {
   const hpPct = Math.max(0, Math.min(100, (hud.hp / Math.max(1, hud.maxHp)) * 100));
-  const ghostPct = Math.max(hpPct, Math.min(100, (hud.ghostHp / Math.max(1, hud.maxHp)) * 100));
   const quotaPct = Math.max(0, Math.min(100, (hud.quota / Math.max(1, hud.quotaTarget)) * 100));
   const xpPct = Math.max(0, Math.min(100, (hud.xp / Math.max(1, hud.nextLevelXp)) * 100));
-  const lowHp = hpPct <= 30;
+
+  const btn =
+    'px-2 py-1 border border-slate-700 bg-[#0b0f17]/90 hover:border-slate-400 text-slate-200 text-[11px] font-mono-num cursor-pointer whitespace-nowrap';
 
   return (
-    <div className="fixed inset-0 z-10 pointer-events-none select-none flex flex-col justify-between p-3 sm:p-4 md:p-5">
-      {lowHp && (
-        <div
-          className="fixed inset-0 pointer-events-none"
-          style={{ boxShadow: 'inset 0 0 90px rgba(239, 68, 68, 0.35)' }}
-        />
-      )}
-
-      {/* Top Perimeter Clusters */}
-      <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-2 md:gap-4">
-        {/* Top-Left: Vitality, Map Objective & Squad */}
-        <div className="flex flex-col gap-1 sm:gap-1.5 bg-[#0f172a]/92 border border-slate-700/80 rounded-xl px-3 py-2 md:px-4 md:py-3 shadow-lg pointer-events-auto w-full sm:w-auto sm:min-w-[260px]">
-          <div className="flex items-baseline justify-between gap-3">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-              Vitality · Lv.{hud.level}
-            </span>
-            <span className="font-mono-num text-sm font-bold text-white">
-              {Math.round(hud.hp)} / {Math.round(hud.maxHp)}
-            </span>
-          </div>
-          <div className="relative h-2.5 w-full rounded-full bg-slate-900 overflow-hidden border border-slate-800">
-            <div className="absolute inset-y-0 left-0 bg-amber-300/60" style={{ width: `${ghostPct}%` }} />
-            <div
-              className={`absolute inset-y-0 left-0 ${lowHp ? 'bg-red-500' : 'bg-emerald-500'}`}
-              style={{ width: `${hpPct}%` }}
-            />
-          </div>
-
-          <div className="flex items-baseline justify-between gap-3 pt-0.5">
-            <span className={`text-[11px] font-bold uppercase tracking-wider truncate ${hud.mapCorrupted ? 'text-red-400' : 'text-emerald-400'}`}>
-              {hud.mapName}
-            </span>
-            <span className="font-mono-num text-xs font-bold text-emerald-300 shrink-0">
-              {hud.bossDefeated
-                ? 'PORTAL OPEN'
-                : hud.bossSpawned
-                ? 'OVERLORD ACTIVE'
-                : `${Math.round(hud.quota)} / ${Math.round(hud.quotaTarget)}`}
-            </span>
-          </div>
-          <div className="relative h-1.5 w-full rounded-full bg-slate-900 overflow-hidden border border-slate-800">
-            <div className="absolute inset-y-0 left-0 bg-emerald-400" style={{ width: `${quotaPct}%` }} />
-          </div>
-          <div className="relative h-1 w-full rounded-full bg-slate-900 overflow-hidden">
-            <div className="absolute inset-y-0 left-0 bg-sky-400" style={{ width: `${xpPct}%` }} />
-          </div>
-
-          <div className="flex items-center justify-between gap-3 text-[11px] text-slate-400 font-mono-num pt-0.5">
-            <span>Pets {hud.petsCount} · Unions {hud.unionsCount}</span>
-            <span>
-              {hud.streakMult > 1.01
-                ? `Streak ×${hud.streakMult.toFixed(1)} · Gear ${hud.weaponsCount}/6`
-                : `Eggs ${hud.eggsCount} · Gear ${hud.weaponsCount}/6`}
-            </span>
-          </div>
-        </div>
-
-        {/* Top-Right: Economy, Portal CTA & Utility Icon Buttons */}
-        <div className="flex flex-wrap sm:flex-nowrap items-center justify-between sm:justify-end gap-2 md:gap-3 pointer-events-auto w-full sm:w-auto">
-          {hud.bossDefeated && (
+    <div className="fixed inset-0 z-10 pointer-events-none select-none flex flex-col justify-between p-2 font-mono-num text-[11px]">
+      {/* Top Bar + Range DPS Meter */}
+      <div className="flex flex-col gap-1">
+        <div className="flex items-start justify-between gap-2">
+          <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-[#0b0f17]/85 border border-slate-800 px-2 py-1">
             <button
               type="button"
               tabIndex={-1}
               onClick={(e) => {
                 e.currentTarget.blur();
-                onExtractPortal();
+                onOpenMenu();
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-display font-bold text-xs shadow-lg whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-2 py-0.5 border border-slate-600 bg-slate-900 hover:border-amber-400 text-white font-bold cursor-pointer"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              <span>Extract to Hideout</span>
+              Menu [Esc]
             </button>
-          )}
-
-          <div className="flex items-center gap-2.5 sm:gap-3 bg-[#0f172a]/92 border border-slate-700/80 rounded-xl px-3 py-1.5 sm:py-2 md:px-4 md:py-2.5 shadow-lg">
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Gold</div>
-              <div className="font-mono-num text-sm sm:text-base font-bold text-amber-400 leading-tight">{Math.round(hud.gold)}</div>
-            </div>
-            <div className="h-6 w-px bg-slate-800" />
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Shards</div>
-              <div className="font-mono-num text-sm sm:text-base font-bold text-sky-400 leading-tight">{Math.round(hud.shards)}</div>
-            </div>
-            <div className="h-6 w-px bg-slate-800" />
-            <div>
-              <div className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
-                {hud.bossDefeated ? 'Portal' : 'Boss'}
+            <span className="text-slate-400">{hud.modeName}</span>
+            <span className="text-slate-300">T{hud.mapTier} · Lv.{hud.level}</span>
+            <span className="text-slate-400">
+              {hud.bossDefeated ? 'PORTAL' : hud.bossSpawned ? 'BOSS' : `${Math.round(hud.quota)}/${Math.round(hud.quotaTarget)}`}
+            </span>
+            <span className="text-amber-300">G:{Math.round(hud.gold)}</span>
+            <span className="text-sky-300">S:{Math.round(hud.shards)}</span>
+            <span className="text-red-300">V:{hud.vaalOrbs}</span>
+            <span className="text-slate-400">E:{hud.enemiesCount}</span>
+            <div className="w-16 flex flex-col gap-0.5 ml-1">
+              <div className="h-1 bg-slate-900 overflow-hidden" title="Quota">
+                <div className="h-full bg-amber-400" style={{ width: `${quotaPct}%` }} />
               </div>
-              <div className={`font-mono-num text-sm sm:text-base font-bold leading-tight ${hud.bossDefeated ? 'text-emerald-400' : 'text-white'}`}>
-                {hud.bossDefeated ? 'OPEN' : hud.bossSpawned ? 'LIVE' : `${Math.max(0, Math.ceil(hud.waveTimer - 10))}s`}
+              <div className="h-1 bg-slate-900 overflow-hidden" title="XP">
+                <div className="h-full bg-sky-400" style={{ width: `${xpPct}%` }} />
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="Toggle Mute [M]"
-              title="Mute [M]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onToggleMute();
-              }}
-              className="w-9 h-9 md:w-10 md:h-10 rounded-lg bg-[#0f172a]/92 border border-slate-700/80 flex items-center justify-center text-slate-200 hover:border-amber-400/70 hover:text-white transition-colors cursor-pointer"
-            >
-              {audioEnabled ? <Volume2 className="w-4 h-4 text-emerald-400" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
-            </button>
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="Pause Game [P]"
-              title="Pause [P]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onPause();
-              }}
-              className="w-9 h-9 md:w-10 md:h-10 rounded-lg bg-[#0f172a]/92 border border-slate-700/80 flex items-center justify-center text-slate-200 hover:border-amber-400/70 hover:text-white transition-colors cursor-pointer"
-            >
-              <Pause className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label="Restart Run [R]"
-              title="Restart [R]"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onRestart();
-              }}
-              className="w-9 h-9 md:w-10 md:h-10 rounded-lg bg-[#0f172a]/92 border border-slate-700/80 flex items-center justify-center text-slate-200 hover:border-red-400/70 hover:text-white transition-colors cursor-pointer"
-            >
-              <RotateCcw className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Bottom-Center Elemental, Arm, Snare & Overdrive Dock */}
-      <div className="flex flex-col items-center">
-        <div className="hidden sm:block text-[11px] font-mono-num text-slate-400/90 mb-1.5 hud-stroke">
-          LMB: Attack (Hold Spear to Warp) · C / Tab: Swap Arm · Dash + LMB: Rush · RMB / Q / 1–4: Floor Cast
-        </div>
-        <div className="grid grid-cols-4 sm:flex sm:flex-wrap items-center justify-center gap-1.5 sm:gap-2 bg-[#0f172a]/92 border border-slate-700/80 rounded-xl p-2 sm:px-3 sm:py-2 shadow-xl pointer-events-auto w-full sm:w-auto">
-          {TOOL_ITEMS.map((item) => {
-            const active = hud.activeTool === item.id;
-            const cd = hud.toolCooldowns[item.id] || 0;
-            return (
+          <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-1">
+            {hud.bossDefeated && (
               <button
-                key={item.id}
                 type="button"
                 tabIndex={-1}
                 onClick={(e) => {
                   e.currentTarget.blur();
-                  onSelectTool(item.id);
+                  onExtractPortal();
                 }}
-                className={`relative px-2 py-1.5 sm:px-3 sm:py-2 rounded-lg border text-left transition-colors sm:min-w-[94px] whitespace-nowrap shrink-0 cursor-pointer ${
-                  active ? item.activeRing : 'border-slate-700/70 bg-slate-900/80 text-slate-300 hover:border-slate-500'
+                className="px-2 py-1 border border-emerald-500 bg-emerald-950/90 text-emerald-300 text-[11px] cursor-pointer"
+              >
+                Extract
+              </button>
+            )}
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                sandbox.onToggleOpen();
+              }}
+              className={`px-2 py-1 border text-[11px] cursor-pointer ${
+                sandbox.open ? 'border-amber-400 bg-amber-950/80 text-amber-200' : 'border-slate-700 bg-[#0b0f17]/90 text-slate-200'
+              }`}
+            >
+              [L] Lab
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onOpenHideout();
+              }}
+              className={btn}
+            >
+              [H] Hideout
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMute();
+              }}
+              className={btn}
+            >
+              [M] {audioEnabled ? 'SFX' : 'Muted'}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRestart();
+              }}
+              className={btn}
+            >
+              [R] Reset
+            </button>
+          </div>
+        </div>
+
+        {/* Heist-Racer RaceHUD Strip */}
+        {hud.isHeistRacer && (
+          <div className="pointer-events-auto self-start flex flex-wrap items-center gap-2 bg-[#0b0f17]/85 border border-slate-800 px-2 py-1 text-[11px]">
+            <span
+              className={`font-bold ${
+                hud.heistPhase === 'EXTRACT'
+                  ? 'text-emerald-300'
+                  : hud.heistPhase === 'HEIST_LOUD'
+                  ? 'text-orange-300'
+                  : 'text-sky-300'
+              }`}
+            >
+              {hud.heistPhase}
+            </span>
+            <span className={hud.heatLevel >= 4 ? 'text-red-400 font-bold' : 'text-amber-300'}>
+              HEAT {hud.heatLevel}/5
+            </span>
+            <span className="text-slate-200">{hud.trackSpeedKmh} km/h</span>
+            <span className={hud.overdriveCharge >= 50 ? 'text-fuchsia-300 font-bold' : 'text-slate-400'}>
+              OD:{Math.round(hud.overdriveCharge)}%
+            </span>
+            {hud.portalCountdown > 0 && (
+              <span className={hud.portalCountdown <= 10 ? 'text-red-400 font-bold' : 'text-emerald-300 font-bold'}>
+                PORTAL:{Math.ceil(hud.portalCountdown)}s
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Live DPS & Reaction Meter (Training Range) */}
+        {hud.isTrainingRange && (
+          <div className="pointer-events-auto self-start flex flex-wrap items-center gap-2 bg-[#0b0f17]/85 border border-slate-800 px-2 py-1 text-[11px]">
+            <span className="text-emerald-300 font-bold">DPS(5s): {Math.round(hud.rollingDps)}</span>
+            <span className="text-amber-300">Peak: {Math.round(hud.peakHit)}</span>
+            <span className="text-sky-300">
+              Rx:{hud.reactionsTotal} (Stm:{hud.reactionBreakdown.steam} Oil:{hud.reactionBreakdown.transmute_oil} Ign:{hud.reactionBreakdown.ignite_pool} Shk:{hud.reactionBreakdown.shock_pool} Ovl:{hud.reactionBreakdown.overload})
+            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                sandbox.onResetMetrics();
+              }}
+              className="px-1.5 py-0.5 border border-slate-700 bg-slate-900 hover:border-slate-400 text-slate-300 cursor-pointer"
+            >
+              Reset Meter
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Right-Side Mechanics Sandbox Drawer */}
+      {sandbox.open && (
+        <div className="pointer-events-auto self-end my-auto w-60 max-h-[75vh] overflow-y-auto bg-[#0b0f17]/95 border border-slate-700 p-2.5 flex flex-col gap-2.5 text-[11px]">
+          <div className="flex items-center justify-between border-b border-slate-800 pb-1">
+            <span className="text-amber-300 font-bold">MECHANICS LAB</span>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={sandbox.onToggleOpen}
+              className="text-slate-400 hover:text-white cursor-pointer"
+            >
+              [x]
+            </button>
+          </div>
+
+          <div>
+            <div className="text-slate-400 mb-1">SPAWN</div>
+            <div className="grid grid-cols-3 gap-1">
+              {(['swarmer', 'kiter', 'charger', 'wild', 'boss'] as EnemyArchetype[]).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => sandbox.onSpawnEnemy(kind)}
+                  className={btn}
+                >
+                  +{kind}
+                </button>
+              ))}
+              <button type="button" tabIndex={-1} onClick={sandbox.onClearEnemies} className={btn}>
+                Clear
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div className="text-slate-400 mb-1">FLOOR ALCHEMY</div>
+            <div className="grid grid-cols-3 gap-1">
+              {(['water', 'oil', 'fire', 'shock', 'clear'] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => sandbox.onPaintFloor(kind)}
+                  className={btn}
+                >
+                  {kind}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-slate-400 mb-1">DUMMY CONTROLS</div>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={sandbox.onToggleDummyArmor}
+                className={`px-2 py-1 border text-[11px] cursor-pointer ${
+                  sandbox.dummyArmor ? 'border-slate-300 bg-slate-800 text-white' : 'border-slate-700 bg-[#0b0f17] text-slate-300'
                 }`}
               >
-                <div className="flex items-center justify-between gap-1">
-                  <span className="font-mono-num text-[10px] font-bold px-1 py-0.5 rounded bg-slate-950/80 text-slate-200">
-                    [{item.keyLabel}]
-                  </span>
-                  <span className="text-xs font-bold">{item.name}</span>
-                  {cd > 0.05 && <span className="font-mono-num text-[10px] text-amber-300">{cd.toFixed(1)}</span>}
-                </div>
-                <div className="text-[10px] text-slate-400 mt-0.5 truncate hidden sm:block">{item.role}</div>
+                Armor: {sandbox.dummyArmor ? 'ON' : 'OFF'}
               </button>
-            );
-          })}
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={sandbox.onToggleDummyShield}
+                className={`px-2 py-1 border text-[11px] cursor-pointer ${
+                  sandbox.dummyShield ? 'border-sky-400 bg-sky-950/60 text-sky-200' : 'border-slate-700 bg-[#0b0f17] text-slate-300'
+                }`}
+              >
+                Shield: {sandbox.dummyShield ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={sandbox.onCycleDummyWeakness}
+                className={`px-2 py-1 border text-[11px] cursor-pointer ${
+                  sandbox.dummyWeakness !== 'NONE'
+                    ? 'border-amber-400 bg-amber-950/40 text-amber-200'
+                    : 'border-slate-700 bg-[#0b0f17] text-slate-300'
+                }`}
+              >
+                Weak: {sandbox.dummyWeakness}
+              </button>
+              <button type="button" tabIndex={-1} onClick={sandbox.onSpawnDummySwarm} className={btn}>
+                +Moving Swarm
+              </button>
+              <button type="button" tabIndex={-1} onClick={sandbox.onResetRange} className={`col-span-2 ${btn}`}>
+                Reset Range Dummies &amp; Crates
+              </button>
+            </div>
+          </div>
 
-          <div className="h-8 w-px bg-slate-800 mx-0.5 hidden sm:block" />
+          <div>
+            <div className="text-slate-400 mb-1">PLAYER &amp; LOOT</div>
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={sandbox.onToggleGod}
+                className={`px-2 py-1 border text-[11px] cursor-pointer ${
+                  sandbox.godMode ? 'border-emerald-400 bg-emerald-950/70 text-emerald-300' : 'border-slate-700 bg-[#0b0f17] text-slate-300'
+                }`}
+              >
+                God: {sandbox.godMode ? 'ON' : 'OFF'}
+              </button>
+              <button type="button" tabIndex={-1} onClick={sandbox.onHeal} className={btn}>
+                Full Heal
+              </button>
+              <button type="button" tabIndex={-1} onClick={sandbox.onGrantResources} className={btn}>
+                +50G +20S +3V
+              </button>
+              <button type="button" tabIndex={-1} onClick={sandbox.onGiveWeapon} className={btn}>
+                +Weapon
+              </button>
+              <button type="button" tabIndex={-1} onClick={sandbox.onDropEgg} className={btn}>
+                +Wild Egg
+              </button>
+              <button type="button" tabIndex={-1} onClick={sandbox.onTriggerDraft} className={btn}>
+                Level Draft
+              </button>
+            </div>
+          </div>
 
+          <div>
+            <div className="text-slate-400 mb-1">SIMULATION</div>
+            <div className="grid grid-cols-4 gap-1">
+              {[0.5, 1, 2].map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => sandbox.onSetTimeScale(s)}
+                  className={`px-1.5 py-1 border text-[11px] cursor-pointer ${
+                    sandbox.timeScale === s ? 'border-sky-400 text-sky-300 bg-sky-950/60' : 'border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {s}x
+                </button>
+              ))}
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={sandbox.onToggleSimPause}
+                className={`px-1.5 py-1 border text-[11px] cursor-pointer ${
+                  sandbox.simPaused ? 'border-red-400 text-red-300' : 'border-slate-700 text-slate-300'
+                }`}
+              >
+                {sandbox.simPaused ? 'Play' : 'Freeze'}
+              </button>
+            </div>
+            {sandbox.simPaused && (
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={sandbox.onStepFrame}
+                className="mt-1 w-full px-2 py-1 border border-slate-700 bg-slate-900 text-slate-200 cursor-pointer"
+              >
+                Step +1 Frame (16ms)
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Bottom Bar: HP + Combat Weapons + Elemental Tools + Skills */}
+      <div className="flex justify-center">
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5 bg-[#0b0f17]/90 border border-slate-800 px-2.5 py-1.5">
+          {/* HP Block */}
+          <div className="flex flex-col gap-0.5 min-w-[105px] pr-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className={hpPct <= 30 ? 'text-red-400 font-bold' : 'text-emerald-400 font-bold'}>
+                HP {Math.round(hud.hp)}/{Math.round(hud.maxHp)}
+              </span>
+            </div>
+            <div className="h-1.5 w-full bg-slate-900 border border-slate-800 overflow-hidden">
+              <div
+                className={`h-full ${hpPct <= 30 ? 'bg-red-500' : 'bg-emerald-500'}`}
+                style={{ width: `${hpPct}%` }}
+              />
+            </div>
+          </div>
+
+          <span className="text-slate-700">|</span>
+
+          {/* Manual Arm + Auto-Weapons count */}
           <button
             type="button"
             tabIndex={-1}
-            aria-label="Swap Manual Arm [C]"
             onClick={(e) => {
               e.currentTarget.blur();
               onCycleArm();
             }}
-            className={`px-2 py-1.5 sm:px-3 sm:py-2 rounded-lg border text-left sm:min-w-[106px] whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-              hud.activeArm === 'warp_spear'
-                ? 'border-red-400 bg-red-950/70 text-red-100 hover:bg-red-900/70'
-                : hud.activeArm === 'aegis_shield'
-                ? 'border-cyan-400 bg-cyan-950/70 text-cyan-100 hover:bg-cyan-900/70'
-                : 'border-emerald-400/80 bg-emerald-950/60 text-emerald-100 hover:bg-emerald-900/60'
-            }`}
+            className="px-2 py-1 border border-slate-600 text-slate-100 hover:border-slate-400 cursor-pointer"
           >
-            <div className="flex items-center justify-between gap-1">
-              <span className="font-mono-num text-[10px] font-bold px-1 py-0.5 rounded bg-slate-950/80 text-slate-200">[C]</span>
-              <span className="text-xs font-bold inline-flex items-center gap-1">
-                <Swords className="w-3 h-3 hidden sm:inline" />
-                {hud.activeArm === 'warp_spear' ? 'Spear' : hud.activeArm === 'aegis_shield' ? 'Shield' : 'Bolts'}
-              </span>
-            </div>
-            <div className="text-[10px] text-slate-300/80 mt-0.5 truncate hidden sm:block">
-              {hud.activeArm === 'warp_spear' ? 'Hold = Warp' : hud.activeArm === 'aegis_shield' ? '5× Rebound' : 'Rapid Fire'}
-            </div>
+            [C]{' '}
+            {hud.activeArm === 'warp_spear'
+              ? hud.isHeistRacer
+                ? 'Lance'
+                : 'Spear'
+              : hud.activeArm === 'aegis_shield'
+              ? hud.isHeistRacer
+                ? 'Ram'
+                : 'Shield'
+              : hud.activeArm === 'heavy_blade'
+              ? 'Blade'
+              : hud.isHeistRacer
+              ? 'Plasma'
+              : 'Bolts'}
           </button>
 
           <button
@@ -287,23 +507,52 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             tabIndex={-1}
             onClick={(e) => {
               e.currentTarget.blur();
+              onOpenHideout();
+            }}
+            title={hud.weaponLabels.join(', ')}
+            className="px-2 py-1 border border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-500 cursor-pointer"
+          >
+            Gear:{hud.weaponsCount}/6 · Pets:{hud.petsCount}
+          </button>
+
+          <span className="text-slate-700">|</span>
+
+          {/* Elemental Tools */}
+          {TOOLS.map((t) => {
+            const active = hud.activeTool === t.id;
+            const cd = hud.toolCooldowns[t.id] || 0;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onSelectTool(t.id);
+                }}
+                className={`px-2 py-1 border text-[11px] cursor-pointer ${
+                  active ? 'border-amber-400 text-amber-200 bg-slate-900' : 'border-slate-700 text-slate-300'
+                }`}
+              >
+                [{t.key}] {t.label}
+                {cd > 0.05 ? ` ${cd.toFixed(1)}` : ''}
+              </button>
+            );
+          })}
+
+          <span className="text-slate-700">|</span>
+
+          {/* Combat Skills */}
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
               onTriggerSnare();
             }}
-            className={`px-2 py-1.5 sm:px-3 sm:py-2 rounded-lg border text-left sm:min-w-[96px] whitespace-nowrap shrink-0 cursor-pointer ${
-              hud.snareCd <= 0.05
-                ? 'border-sky-400/80 bg-sky-950/60 text-sky-100 hover:bg-sky-900/60'
-                : 'border-slate-700/80 bg-slate-900/80 text-slate-400'
-            }`}
+            className={btn}
           >
-            <div className="flex items-center justify-between gap-1">
-              <span className="font-mono-num text-[10px] font-bold px-1 py-0.5 rounded bg-slate-950/80 text-sky-300">[E]</span>
-              <span className="text-xs font-bold inline-flex items-center gap-1">
-                <Crosshair className="w-3 h-3 hidden sm:inline" />
-                Snare
-              </span>
-              {hud.snareCd > 0.05 && <span className="font-mono-num text-[10px] text-amber-300">{Math.ceil(hud.snareCd)}s</span>}
-            </div>
-            <div className="text-[10px] text-slate-400 mt-0.5 truncate hidden sm:block">Capture &lt;65%</div>
+            [E] Snare{hud.snareCd > 0.05 ? ` ${Math.ceil(hud.snareCd)}s` : ''}
           </button>
 
           <button
@@ -313,14 +562,23 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               e.currentTarget.blur();
               onTriggerDash();
             }}
-            className="px-2 py-1.5 sm:px-3 sm:py-2 rounded-lg border border-slate-700/80 bg-slate-900/80 hover:border-sky-400 text-left sm:min-w-[88px] whitespace-nowrap shrink-0 cursor-pointer"
+            className={btn}
           >
-            <div className="flex items-center justify-between gap-1">
-              <span className="font-mono-num text-[10px] font-bold px-1 py-0.5 rounded bg-slate-950/80 text-sky-300">SPC</span>
-              <span className="text-xs font-bold text-slate-100">Dash</span>
-              {hud.dashCd > 0.05 && <span className="font-mono-num text-[10px] text-amber-300">{Math.ceil(hud.dashCd)}s</span>}
-            </div>
-            <div className="text-[10px] text-slate-400 mt-0.5 truncate hidden sm:block">Invuln Evade</div>
+            [SPC] Dash{hud.dashMaxCharges > 1 ? ` ${hud.dashCharges}/${hud.dashMaxCharges}` : ''}
+            {hud.dashCd > 0.05 && hud.dashCharges < hud.dashMaxCharges ? ` ${Math.ceil(hud.dashCd)}s` : ''}
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onDeployAnchor();
+            }}
+            className={btn}
+          >
+            [G] {hud.nextAnchorKind === 'conductive_spike' ? 'Rod' : 'Drum'}
+            {hud.anchorCd > 0.05 ? ` ${hud.anchorCd.toFixed(1)}` : ''}
           </button>
 
           <button
@@ -330,21 +588,9 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               e.currentTarget.blur();
               onTriggerBurst();
             }}
-            className={`px-1.5 py-1.5 sm:px-3 sm:py-2 rounded-lg border text-left sm:min-w-[100px] whitespace-nowrap shrink-0 cursor-pointer overflow-hidden ${
-              hud.burstCd <= 0.05
-                ? 'border-amber-400 bg-amber-950/70 text-amber-100 hover:bg-amber-900/70'
-                : 'border-slate-700/80 bg-slate-900/80 text-slate-400'
-            }`}
+            className={btn}
           >
-            <div className="flex items-center justify-between gap-1">
-              <span className="font-mono-num text-[10px] font-bold px-1 py-0.5 rounded bg-slate-950/80 text-amber-300">[F]</span>
-              <span className="text-xs font-bold truncate">
-                <span className="sm:hidden">Burst</span>
-                <span className="hidden sm:inline">Overdrive</span>
-              </span>
-              {hud.burstCd > 0.05 && <span className="font-mono-num text-[10px] text-amber-300">{Math.ceil(hud.burstCd)}s</span>}
-            </div>
-            <div className="text-[10px] text-slate-400 mt-0.5 truncate hidden sm:block">Squad + Gems</div>
+            [F] Burst{hud.burstCd > 0.05 ? ` ${Math.ceil(hud.burstCd)}s` : ''}
           </button>
         </div>
       </div>

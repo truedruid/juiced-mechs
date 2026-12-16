@@ -430,4 +430,249 @@ test('Projectile count upgrades fan Phase Spears cleanly: center spear warps, wi
   assert.ok(wingTarget.hp < 999, 'wing spear endpoint chain should hit target');
 });
 
+test('Heist-Racer simulation is deterministic with identical mulberry32 seeds', () => {
+  const runSim = (seed: number) => {
+    const eng = new CasinoArenaEngine(seed);
+    eng.setupHeistRacer();
+    for (let i = 0; i < 90; i++) {
+      if (i === 15) eng.triggerDash(1, 0);
+      if (i === 40) eng.firePlayerPrimary(eng.player.x + 120, eng.player.y, { forceCharged: true });
+      eng.step(1 / 60, { x: 1, y: i % 30 < 15 ? -0.4 : 0.4, aimX: eng.player.x + 150, aimY: eng.player.y, firing: true });
+    }
+    return {
+      x: eng.player.x,
+      y: eng.player.y,
+      od: eng.overdriveCharge,
+      heat: eng.heatLevel,
+      enemies: eng.enemies.length,
+      cells: eng.floor.cells.size,
+      gold: eng.shop.gold,
+    };
+  };
+
+  const a = runSim(771122);
+  const b = runSim(771122);
+  assert.deepEqual(a, b);
+});
+
+test('Heavy Blade Rig performs Cleave, Dash Cyclone oil-pull, and Wet Flicker-Strike', () => {
+  const engine = new CasinoArenaEngine(9101);
+  engine.setupHeistRacer();
+  engine.enemies = [];
+  engine.projectiles = [];
+  engine.overdriveCharge = 0;
+
+  // Cycle to heavy_blade: bolts -> warp_spear -> aegis_shield -> heavy_blade
+  engine.cyclePlayerArm();
+  engine.cyclePlayerArm();
+  engine.cyclePlayerArm();
+  assert.equal(engine.activeArm, 'heavy_blade');
+
+  // 1) Base Hold Cleave builds OverdriveCharge and spawns BLADE arc
+  engine.spawnEnemy('charger');
+  const dummy = engine.enemies[0];
+  dummy.x = engine.player.x + 50;
+  dummy.y = engine.player.y;
+  dummy.hp = dummy.maxHp = 999;
+
+  engine.firePlayerPrimary(dummy.x, dummy.y);
+  assert.ok(dummy.hp < 999, 'heavy cleave should damage enemy in front');
+  assert.ok(engine.overdriveCharge > 0, 'heavy cleave should build OverdriveCharge');
+  assert.ok(engine.projectiles.some((p) => p.shape === 'BLADE'), 'cleave should emit BLADE projectile');
+
+  // 2) Dash Strike triggers Cyclone Tornado & pulls nearby oil toward player
+  engine.floor.paintCircle(engine.player.x + 115, engine.player.y, 26, 'oil');
+  engine.player.dashStrikeTimer = 0.35;
+  engine.player.fireCd = 0;
+  engine.firePlayerPrimary(dummy.x, dummy.y);
+  const pulledSample = engine.floor.sampleAt(engine.player.x + 52, engine.player.y);
+  assert.equal(pulledSample.material, 'oil', 'Cyclone Tornado should pull nearby oil closer');
+
+  // 3) Wet enemies trigger Flicker-Strike multi-hop & electrify
+  engine.player.dashStrikeTimer = 0;
+  engine.player.fireCd = 0;
+  engine.overdriveCharge = 60;
+  engine.spawnEnemy('charger');
+  const wetTarget = engine.enemies[1];
+  wetTarget.x = engine.player.x + 190;
+  wetTarget.y = engine.player.y;
+  wetTarget.wetTimer = 4;
+  wetTarget.hp = wetTarget.maxHp = 999;
+
+  engine.firePlayerPrimary(wetTarget.x, wetTarget.y, { forceCharged: true });
+  assert.ok(wetTarget.hp < 999, 'Flicker-Strike should hop to wet target and deal lightning damage');
+  assert.ok(Math.hypot(engine.player.x - wetTarget.x, engine.player.y - wetTarget.y) < 160);
+});
+
+test('Ram Bumper Timed Parry reflects enemy lasers and refills Dash charges', () => {
+  const engine = new CasinoArenaEngine(9102);
+  engine.setupHeistRacer();
+  engine.enemies = [];
+  engine.projectiles = [];
+
+  // Cycle to aegis_shield
+  engine.cyclePlayerArm();
+  engine.cyclePlayerArm();
+  assert.equal(engine.activeArm, 'aegis_shield');
+
+  engine.player.dashCharges = 0;
+  engine.player.dashCd = 1.5;
+  engine.projectiles.push({
+    id: 99001,
+    x: engine.player.x + 40,
+    y: engine.player.y,
+    vx: -200,
+    vy: 0,
+    dmg: 14,
+    element: 'FIRE',
+    color: '#fb7185',
+    shape: 'ENEMY_LASER',
+    bouncesLeft: 0,
+    pierceLeft: 0,
+    knockback: 0,
+    life: 2,
+    fromEnemy: true,
+    isFireArrow: false,
+    hitIds: new Set(),
+  });
+
+  engine.firePlayerPrimary(engine.player.x + 80, engine.player.y);
+  const reflected = engine.projectiles.find((p) => p.id === 99001);
+  assert.ok(reflected && !reflected.fromEnemy && reflected.vx > 0, 'enemy projectile should be reflected');
+  assert.equal(engine.player.dashCharges, engine.player.dashMaxCharges, 'Timed Parry should refill dash charges');
+});
+
+test('Heist-Racer Pursuit Breakers, Vault Convoy, Boss Leaks, and Portal Countdown work end-to-end', () => {
+  const engine = new CasinoArenaEngine(9103);
+  engine.setupHeistRacer();
+  engine.godMode = true;
+
+  // 1) Pursuit Breaker pylon pops floor pool + electrifies/ignites on death
+  const breaker = engine.enemies.find((e) => e.archetype === 'pylon' && !e.bossRefId);
+  assert.ok(breaker, 'setupHeistRacer should spawn Pursuit Breaker pylons');
+  const bx = breaker!.x;
+  const by = breaker!.y;
+  const expectedMat = breaker!.breakerMat === 'oil' ? 'burning_oil' : 'water';
+  engine.damageEnemy(breaker!, 999, 'PHYSICAL', 'BREAK', '#fde047', 0, 1, 0);
+  engine.step(1 / 60, { x: 0, y: 0, aimX: bx, aimY: by, firing: false });
+  assert.equal(engine.floor.sampleAt(bx, by).material, expectedMat, 'Pursuit Breaker should splash water/oil and detonate on break');
+
+  // 2) Crack Vault Convoy -> HEIST_LOUD + Heat escalation + Guardian boss
+  const vault = engine.shrines.find((s) => s.kind === 'VAULT');
+  assert.ok(vault, 'setupHeistRacer should spawn initial Vault Convoy');
+  engine.player.x = vault!.x;
+  engine.player.y = vault!.y;
+  for (let i = 0; i < 150; i++) {
+    engine.step(1 / 60, { x: 0, y: 0, aimX: engine.player.x + 100, aimY: engine.player.y, firing: false });
+    if (engine.heistPhase === 'HEIST_LOUD') break;
+  }
+  assert.equal(engine.heistPhase, 'HEIST_LOUD', 'cracking Vault Convoy should trigger HEIST_LOUD');
+  assert.ok(engine.heatLevel >= 2, 'cracking Vault Convoy should escalate Heat level');
+
+  // 3) Quota/Heat escalation spawns Realm Guardian boss -> HP breaks spill puddles -> Boss kill opens Extract Portal
+  engine.quota = engine.quotaTarget;
+  engine.step(1 / 60, { x: 0, y: 0, aimX: engine.player.x + 100, aimY: engine.player.y, firing: false });
+  const boss = engine.enemies.find((e) => e.archetype === 'boss');
+  assert.ok(boss, 'Heist escalation should spawn Realm Guardian boss');
+  boss!.hp = Math.round(boss!.maxHp * 0.6);
+  engine.damageEnemy(boss!, 5, 'PHYSICAL', '', '#fff', 0, 1, 0);
+  assert.ok((boss!.bossLeakMask ?? 0) >= 1, 'Boss below 66% HP should record water/oil leak threshold');
+
+  engine.damageEnemy(boss!, boss!.maxHp + 500, 'PHYSICAL', 'KO', '#fde047', 0, 1, 0);
+  engine.step(1 / 60, { x: 0, y: 0, aimX: boss!.x, aimY: boss!.y, firing: false });
+  assert.equal(engine.heistPhase, 'EXTRACT');
+  assert.ok(engine.portalPos !== null);
+  assert.ok(engine.portalCountdown > 0);
+});
+
+test('Deployable Combo Anchors bounce/chain shots off Conductive Spikes and detonate Oil Drums', () => {
+  const engine = new CasinoArenaEngine(9201);
+  engine.setupBlankStage();
+  engine.enemies = [];
+  engine.projectiles = [];
+
+  const rod = engine.deployComboAnchor(engine.player.x + 80, engine.player.y, 'conductive_spike');
+  assert.ok(rod);
+  engine.spawnEnemy('charger');
+  const enemy = engine.enemies[0];
+  enemy.x = engine.player.x + 80;
+  enemy.y = engine.player.y + 95;
+  enemy.hp = enemy.maxHp = 999;
+
+  engine.firePlayerPrimary(rod!.x, rod!.y);
+  for (let i = 0; i < 12; i++) {
+    engine.step(1 / 60, { x: 0, y: 0, aimX: rod!.x, aimY: rod!.y, firing: false });
+  }
+  assert.ok(enemy.hp < 999, 'bolt striking Conductive Spike should chain lightning onto nearby enemy');
+  assert.ok(engine.lightningArcs.length > 0, 'Conductive Spike should emit visible lightning arc');
+
+  // Oil Drum detonates into burning_oil on high-impact shield/fire hit
+  const drum = engine.deployComboAnchor(engine.player.x + 140, engine.player.y, 'oil_drum');
+  assert.ok(drum);
+  engine.player.fireCd = 0;
+  engine.activeElemTool = 'fire';
+  assert.equal(engine.firePlayerPrimary(drum!.x, drum!.y), true);
+  for (let i = 0; i < 25; i++) {
+    engine.step(1 / 60, { x: 0, y: 0, aimX: drum!.x, aimY: drum!.y, firing: false });
+  }
+  assert.equal(engine.floor.sampleAt(drum!.x, drum!.y).material, 'burning_oil', 'Fire shot into Oil Drum should detonate burning oil');
+});
+
+test('Mid-Air Cross-Pollination ignites bolts over burning_oil and triggers Steam Shock-Cloud on Warp blink', () => {
+  const engine = new CasinoArenaEngine(9202);
+  engine.setupBlankStage();
+  engine.enemies = [];
+  engine.projectiles = [];
+
+  // 1) Bolts passing over burning_oil ignite into fire-infused rounds
+  const burnX = engine.player.x + 90;
+  const burnY = engine.player.y;
+  engine.floor.paintCircle(burnX, burnY, 36, 'oil');
+  engine.floor.igniteAt(burnX, burnY);
+  engine.activeElemTool = 'water';
+  engine.firePlayerPrimary(burnX + 120, burnY);
+  for (let i = 0; i < 15; i++) {
+    engine.step(1 / 60, { x: 0, y: 0, aimX: burnX + 120, aimY: burnY, firing: false });
+  }
+  const infused = engine.projectiles.find((p) => p.infusedFire);
+  assert.ok(infused && infused.element === 'FIRE', 'projectile crossing burning_oil should infuse into FIRE');
+
+  // 2) Blinking through an active steam cloud triggers wide Steam Shock-Cloud
+  engine.steamClouds.push({ x: engine.player.x + 120, y: engine.player.y, r: 78, life: 5 });
+  engine.spawnEnemy('charger');
+  const foe = engine.enemies[0];
+  foe.x = engine.player.x + 310;
+  foe.y = engine.player.y + 80;
+  foe.hp = foe.maxHp = 999;
+
+  engine.executeTeleport(engine.player.x + 240, engine.player.y);
+  assert.ok(foe.hp < 999, 'blinking through Steam should detonate Shock-Cloud hitting distant targets');
+  assert.ok(foe.stunTimer > 0, 'Steam Shock-Cloud should stun enemies in blast radius');
+});
+
+test('Bodies as Projectiles slam knocked enemies into Pursuit Breakers and crowds', () => {
+  const engine = new CasinoArenaEngine(9203);
+  engine.setupBlankStage();
+  engine.enemies = [];
+
+  engine.spawnEnemy('charger');
+  const missile = engine.enemies[0];
+  missile.x = engine.player.x + 80;
+  missile.y = engine.player.y;
+  missile.vx = 280;
+  missile.vy = 0;
+  missile.stunTimer = 1.0;
+
+  engine.spawnPursuitBreaker(engine.player.x + 108, engine.player.y);
+  const breaker = engine.enemies.find((e) => e.archetype === 'pylon');
+  assert.ok(breaker);
+
+  for (let i = 0; i < 12; i++) {
+    engine.step(1 / 60, { x: 0, y: 0, aimX: engine.player.x + 120, aimY: engine.player.y, firing: false });
+  }
+  assert.ok(breaker!.dying || breaker!.hp <= 0, 'fast knocked enemy slamming into Pursuit Breaker should smash it');
+});
+
+
+
 

@@ -54,6 +54,65 @@ export function renderArenaFrame(
   ctx.save();
   ctx.translate(-camX, -camY);
 
+  // Heist-Racer Track Corridor Rails & Shoulder Shading
+  if (engine.heistMode) {
+    const cy = height / 2;
+    const topRail = cy - engine.trackHalfHeight;
+    const botRail = cy + engine.trackHalfHeight;
+    const viewL = camX - 80;
+    const viewR = camX + width + 80;
+
+    // Dark shoulder zones outside corridor rails
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.55)';
+    if (camY < topRail) {
+      ctx.fillRect(viewL, camY - 40, viewR - viewL, topRail - (camY - 40));
+    }
+    if (camY + height > botRail) {
+      ctx.fillRect(viewL, botRail, viewR - viewL, camY + height + 40 - botRail);
+    }
+
+    // Track lane centerline & AcceleRacers chevron markers
+    const chevronSpacing = 180;
+    const firstChev = Math.floor(viewL / chevronSpacing) * chevronSpacing;
+    ctx.strokeStyle =
+      engine.heistPhase === 'HEIST_LOUD' || engine.heistPhase === 'EXTRACT'
+        ? 'rgba(249, 115, 22, 0.22)'
+        : 'rgba(56, 189, 248, 0.16)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let cx = firstChev; cx <= viewR; cx += chevronSpacing) {
+      ctx.moveTo(cx - 14, cy - 18);
+      ctx.lineTo(cx + 8, cy);
+      ctx.lineTo(cx - 14, cy + 18);
+    }
+    ctx.stroke();
+
+    // Glowing Corridor Guard Rails
+    const railColor =
+      engine.heistPhase === 'EXTRACT'
+        ? '#10b981'
+        : engine.heistPhase === 'HEIST_LOUD'
+        ? '#f97316'
+        : '#38bdf8';
+    ctx.strokeStyle = railColor;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(viewL, topRail);
+    ctx.lineTo(viewR, topRail);
+    ctx.moveTo(viewL, botRail);
+    ctx.lineTo(viewR, botRail);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(viewL, topRail + 4);
+    ctx.lineTo(viewR, topRail + 4);
+    ctx.moveTo(viewL, botRail - 4);
+    ctx.lineTo(viewR, botRail - 4);
+    ctx.stroke();
+  }
+
   // Subtle origin hub landmark ring (world origin starting zone)
   ctx.strokeStyle = engine.currentMap.corrupted ? 'rgba(239, 68, 68, 0.22)' : 'rgba(245, 158, 11, 0.16)';
   ctx.lineWidth = 2;
@@ -131,17 +190,28 @@ export function renderArenaFrame(
       ctx.fill();
     }
 
-    ctx.fillStyle = sh.color;
-    ctx.beginPath();
-    ctx.moveTo(sh.x, sh.y - 10);
-    ctx.lineTo(sh.x + 8, sh.y);
-    ctx.lineTo(sh.x, sh.y + 10);
-    ctx.lineTo(sh.x - 8, sh.y);
-    ctx.closePath();
-    ctx.fill();
+    if (sh.kind === 'VAULT') {
+      ctx.fillStyle = sh.color;
+      ctx.fillRect(sh.x - 13, sh.y - 9, 26, 18);
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(sh.x - 13, sh.y - 9, 26, 18);
+      ctx.fillStyle = '#fef3c7';
+      ctx.fillRect(sh.x - 4, sh.y - 4, 8, 8);
+    } else {
+      ctx.fillStyle = sh.color;
+      ctx.beginPath();
+      ctx.moveTo(sh.x, sh.y - 10);
+      ctx.lineTo(sh.x + 8, sh.y);
+      ctx.lineTo(sh.x, sh.y + 10);
+      ctx.lineTo(sh.x - 8, sh.y);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     ctx.font = '700 11px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
+    ctx.fillStyle = sh.color;
     ctx.fillText(sh.name, sh.x, sh.y - sh.radius - 6);
     ctx.restore();
   }
@@ -170,6 +240,120 @@ export function renderArenaFrame(
     ctx.textAlign = 'center';
     ctx.fillStyle = '#34d399';
     ctx.fillText('EXTRACT PORTAL', pt.x, pt.y - 34);
+    ctx.restore();
+  }
+
+  // 2c-2. Active Steam Clouds (blinking through triggers Steam Shock-Cloud)
+  for (const sc of engine.steamClouds) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(0.28, (sc.life / 5.5) * 0.28);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.arc(sc.x, sc.y, sc.r * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(226, 232, 240, 0.5)';
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(sc.x, sc.y, sc.r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // 2c-3. Deployable Combo Anchors (Conductive Spikes & Oil Drums)
+  for (const anchor of engine.comboAnchors) {
+    ctx.save();
+    ctx.translate(anchor.x, anchor.y);
+    if (anchor.kind === 'conductive_spike') {
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, anchor.radius + 7 + Math.sin(engine.elapsed * 8) * 2, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = anchor.flashTimer > 0 ? '#ffffff' : '#0284c7';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -14);
+      ctx.lineTo(9, 7);
+      ctx.lineTo(0, 3);
+      ctx.lineTo(-9, 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '700 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillText('ROD', 0, anchor.radius + 11);
+    } else {
+      ctx.fillStyle = anchor.flashTimer > 0 ? '#ffffff' : '#7e22ce';
+      ctx.strokeStyle = '#fb923c';
+      ctx.lineWidth = 2;
+      ctx.fillRect(-10, -12, 20, 24);
+      ctx.strokeRect(-10, -12, 20, 24);
+      ctx.fillStyle = '#fb923c';
+      ctx.fillRect(-10, -2, 20, 4);
+
+      ctx.font = '700 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#c084fc';
+      ctx.fillText('DRUM', 0, anchor.radius + 11);
+    }
+    ctx.restore();
+  }
+
+  // 2d. Obstacles (Bouncy Walls & Destructible Crates)
+  for (const ob of engine.obstacles) {
+    const ox = ob.x - ob.w / 2;
+    const oy = ob.y - ob.h / 2;
+    if (ob.hp <= 0) {
+      if (ob.kind === 'crate') {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.22)';
+        ctx.setLineDash([4, 4]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(ox, oy, ob.w, ob.h);
+        ctx.restore();
+      }
+      continue;
+    }
+
+    ctx.save();
+    if (ob.kind === 'bouncy_wall') {
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = '#38bdf8';
+      ctx.lineWidth = 2.2;
+      ctx.fillRect(ox, oy, ob.w, ob.h);
+      ctx.strokeRect(ox, oy, ob.w, ob.h);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(ox + 3, oy + 3, Math.max(2, ob.w - 6), Math.max(2, ob.h - 6));
+    } else {
+      ctx.fillStyle = ob.flashTimer > 0 ? '#fde68a' : '#78350f';
+      ctx.strokeStyle = '#f59e0b';
+      ctx.lineWidth = 2;
+      ctx.fillRect(ox, oy, ob.w, ob.h);
+      ctx.strokeRect(ox, oy, ob.w, ob.h);
+      ctx.strokeStyle = '#b45309';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(ox + 3, oy + 3);
+      ctx.lineTo(ox + ob.w - 3, oy + ob.h - 3);
+      ctx.moveTo(ox + ob.w - 3, oy + 3);
+      ctx.lineTo(ox + 3, oy + ob.h - 3);
+      ctx.stroke();
+
+      if (ob.hp < ob.maxHp) {
+        const bw = ob.w;
+        const ratio = Math.max(0, ob.hp / ob.maxHp);
+        ctx.fillStyle = 'rgba(2, 6, 23, 0.85)';
+        ctx.fillRect(ox, oy - 7, bw, 3.5);
+        ctx.fillStyle = '#f59e0b';
+        ctx.fillRect(ox, oy - 7, bw * ratio, 3.5);
+      }
+    }
     ctx.restore();
   }
 
@@ -238,7 +422,7 @@ export function renderArenaFrame(
 
   // 5. Enemies & Telegraphs
   for (const e of engine.enemies) {
-    drawEnemy(ctx, e, engine.elapsed);
+    drawEnemy(ctx, e, engine.elapsed, engine.dummyConfig);
   }
 
   // 6. Player + Mount + Battle Pets
@@ -318,10 +502,30 @@ export function renderArenaFrame(
     ctx.fillStyle = scrim;
     ctx.fillRect(0, 0, width * 0.6, height);
   } else {
+    // Subtle high-velocity speed streaks in Heist-Racer
+    if (engine.heistMode) {
+      const spd = Math.hypot(engine.player.vx, engine.player.vy);
+      if (spd > 195) {
+        const streakAlpha = Math.min(0.28, (spd - 195) / 600);
+        ctx.save();
+        ctx.strokeStyle = `rgba(56, 189, 248, ${streakAlpha.toFixed(2)})`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const ly = ((i * 97 + Math.floor(engine.elapsed * 90)) % height);
+          const lx = ((i * 211 + Math.floor(engine.elapsed * 420)) % width);
+          ctx.moveTo(lx, ly);
+          ctx.lineTo(lx - 42, ly);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     // Off-screen compass indicators for Overlord Boss & Extraction Portal on the infinite map
     const activeBoss = engine.enemies.find((e) => e.archetype === 'boss' && !e.dying);
     if (activeBoss) {
-      drawOffscreenMarker(ctx, width, height, camX, camY, activeBoss.x, activeBoss.y, '#ef4444', 'OVERLORD');
+      drawOffscreenMarker(ctx, width, height, camX, camY, activeBoss.x, activeBoss.y, '#ef4444', engine.heistMode ? 'GUARDIAN' : 'OVERLORD');
     }
     if (engine.portalPos) {
       drawOffscreenMarker(ctx, width, height, camX, camY, engine.portalPos.x, engine.portalPos.y, '#10b981', 'PORTAL');
@@ -413,6 +617,8 @@ function drawPlayerAndPets(
         ? '#ef4444'
         : engine.activeArm === 'aegis_shield'
         ? '#38bdf8'
+        : engine.activeArm === 'heavy_blade'
+        ? '#e879f9'
         : engine.activeElemTool === 'water'
         ? '#38bdf8'
         : engine.activeElemTool === 'oil'
@@ -555,6 +761,28 @@ function drawPlayerAndPets(
   ctx.ellipse(0, 14, 13, 5, 0, 0, Math.PI * 2);
   ctx.fill();
 
+  // Zoid Chassis Wing Fins / Blade Stabilizers in Heist-Racer mode
+  if (engine.heistMode) {
+    ctx.fillStyle = '#0f172a';
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-p.facing * 6, -p.radius + 2);
+    ctx.lineTo(-p.facing * 20, -p.radius - 7);
+    ctx.lineTo(-p.facing * 11, -3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(-p.facing * 6, p.radius - 2);
+    ctx.lineTo(-p.facing * 20, p.radius + 7);
+    ctx.lineTo(-p.facing * 11, 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
   ctx.fillStyle = '#10b981';
   ctx.strokeStyle = mount ? mount.color : '#fde047';
   ctx.lineWidth = 2.5;
@@ -565,7 +793,7 @@ function drawPlayerAndPets(
 
   ctx.fillStyle = '#0f172a';
   ctx.fillRect(p.facing > 0 ? 2 : -11, -5, 9, 5);
-  ctx.fillStyle = '#fde047';
+  ctx.fillStyle = engine.heistMode && engine.overdriveCharge >= 50 ? '#38bdf8' : '#fde047';
   ctx.fillRect(p.facing > 0 ? 5 : -8, -4, 4, 3);
 
   if (p.chargeTime > 0) {
@@ -575,6 +803,10 @@ function drawPlayerAndPets(
         ? chargeRatio >= 1
           ? '#fde047'
           : '#ef4444'
+        : engine.activeArm === 'heavy_blade'
+        ? chargeRatio >= 1
+          ? '#38bdf8'
+          : '#e879f9'
         : chargeRatio >= 1
         ? '#fde047'
         : '#e879f9';
@@ -587,7 +819,12 @@ function drawPlayerAndPets(
   ctx.restore();
 }
 
-function drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, elapsed: number): void {
+function drawEnemy(
+  ctx: CanvasRenderingContext2D,
+  e: Enemy,
+  elapsed: number,
+  dummyConfig?: CasinoArenaEngine['dummyConfig']
+): void {
   if (!e.dying && e.aiState === 'windup') {
     ctx.save();
     if (e.archetype === 'charger') {
@@ -609,6 +846,18 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, elapsed: number): vo
       ctx.lineTo(e.x + e.chargeDirX * 260, e.y + e.chargeDirY * 260);
       ctx.stroke();
     }
+    ctx.restore();
+  }
+
+  if (e.archetype === 'dummy' && e.dummyPatrolAmp && e.dummyPatrolAmp > 0 && e.dummyAnchorX !== undefined && e.dummyAnchorY !== undefined) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(e.dummyAnchorX - e.dummyPatrolAmp, e.dummyAnchorY);
+    ctx.lineTo(e.dummyAnchorX + e.dummyPatrolAmp, e.dummyAnchorY);
+    ctx.stroke();
     ctx.restore();
   }
 
@@ -684,6 +933,62 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, elapsed: number): vo
     ctx.stroke();
     ctx.fillStyle = '#fde047';
     ctx.fillRect(e.facing > 0 ? 1 : -5, -2, 3, 3);
+  } else if (e.archetype === 'dummy') {
+    ctx.fillStyle = e.flashTimer > 0 ? '#ffffff' : '#334155';
+    ctx.strokeStyle = e.wetTimer > 0 ? '#38bdf8' : e.burnTimer > 0 ? '#fb923c' : '#cbd5e1';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.strokeStyle = '#ef4444';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, e.radius * 0.56, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.fillStyle = '#fde047';
+    ctx.beginPath();
+    ctx.arc(0, 0, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (dummyConfig?.armor) {
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(0, 0, e.radius + 4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    if (e.dummyLabel || (dummyConfig && dummyConfig.weakness !== 'NONE')) {
+      ctx.font = '700 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#94a3b8';
+      const weakTag = dummyConfig && dummyConfig.weakness !== 'NONE' ? ` [${dummyConfig.weakness}]` : '';
+      ctx.fillText(`${e.dummyLabel ?? ''}${weakTag}`, 0, e.radius + 11);
+    }
+  } else if (e.archetype === 'pylon' && !e.bossRefId) {
+    // Pursuit Breaker hazard pylon
+    const bColor = e.breakerMat === 'oil' ? '#a855f7' : '#0ea5e9';
+    ctx.fillStyle = e.flashTimer > 0 ? '#ffffff' : bColor;
+    ctx.strokeStyle = '#fde047';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(0, -e.radius - 3);
+    ctx.lineTo(e.radius + 2, 0);
+    ctx.lineTo(0, e.radius + 3);
+    ctx.lineTo(-e.radius - 2, 0);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    if (!e.dying) {
+      ctx.font = '700 9px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fde047';
+      ctx.fillText('BREAKER', 0, e.radius + 12);
+    }
   } else {
     ctx.beginPath();
     ctx.arc(0, 0, e.radius, 0, Math.PI * 2);
@@ -703,13 +1008,22 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: Enemy, elapsed: number): vo
     ctx.fill();
   }
 
-  if (!e.dying && (e.hp < e.maxHp || e.archetype === 'boss' || e.archetype === 'wild')) {
+  if (!e.dying && (e.hp < e.maxHp || e.archetype === 'boss' || e.archetype === 'wild' || e.archetype === 'dummy')) {
     const bw = e.radius * 2.1;
     const ratio = Math.max(0, e.hp / e.maxHp);
     ctx.fillStyle = 'rgba(2, 6, 23, 0.8)';
     ctx.fillRect(-bw / 2, -e.radius - 9, bw, 4);
-    ctx.fillStyle = e.archetype === 'boss' ? '#f59e0b' : e.archetype === 'wild' ? '#38bdf8' : '#ef4444';
+    ctx.fillStyle = e.archetype === 'boss' ? '#f59e0b' : e.archetype === 'wild' ? '#38bdf8' : e.archetype === 'dummy' ? '#22c55e' : '#ef4444';
     ctx.fillRect(-bw / 2, -e.radius - 9, bw * ratio, 4);
+
+    if (e.archetype === 'dummy' && (dummyConfig?.shield || (e.dummyShield ?? 0) > 0)) {
+      const sMax = Math.max(1, e.dummyMaxShield ?? 100);
+      const sRatio = Math.max(0, Math.min(1, (e.dummyShield ?? 0) / sMax));
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.8)';
+      ctx.fillRect(-bw / 2, -e.radius - 14, bw, 3.5);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-bw / 2, -e.radius - 14, bw * sRatio, 3.5);
+    }
   }
 
   ctx.restore();
@@ -767,6 +1081,19 @@ function drawProjectile(ctx: CanvasRenderingContext2D, pr: Projectile): void {
     ctx.fill();
     ctx.fillRect(-9.5, -1.5, 3, 3);
     ctx.fillRect(6.5, -1.5, 3, 3);
+  } else if (pr.shape === 'BLADE') {
+    const ang = Math.atan2(pr.vy, pr.vx);
+    ctx.rotate(ang);
+    ctx.strokeStyle = pr.color;
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.arc(-4, 0, 16, -0.95, 0.95);
+    ctx.stroke();
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(-2, 0, 15, -0.75, 0.75);
+    ctx.stroke();
   } else if (pr.shape === 'MALLET' || pr.shape === 'SCYTHE') {
     ctx.rotate(pr.life * 14);
     ctx.fillRect(-7, -7, 14, 14);

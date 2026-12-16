@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { LevelDraftModal } from './components/LevelDraftModal';
-import { GameOverModal, PauseModal, RunSummarySnapshot, StudioGuideModal } from './components/Modals';
+import { GameOverModal, GameModeId, MenuModal, RunSummarySnapshot } from './components/Modals';
 import { HudSnapshot, PlayingHud } from './components/PlayingHud';
 import { ShopForgeOverlay } from './components/ShopForgeOverlay';
-import { TitleScreen } from './components/TitleScreen';
 import { AtlasMapNode, alchOrChaosMap, generateAtlasMap, vaalCorruptMap } from './game/atlas';
 import { AudioFX } from './game/audio';
-import { CONFIG, ElemTool, LevelDraftDef, WEAPON_DEFS } from './game/data';
-import { CasinoArenaEngine } from './game/engine';
+import { CONFIG, ElemTool, ElementType, LevelDraftDef, WEAPON_DEFS } from './game/data';
+import { CasinoArenaEngine, EnemyArchetype } from './game/engine';
 import {
   autoMergeForgeAll,
   collectAllDropsToForge,
@@ -17,7 +16,15 @@ import {
   vaalCorruptSlot,
 } from './game/forge';
 import {
+  clearMetaUpgrades,
+  getDashChargeUpgradeCost,
+  getHasteUpgradeCost,
+  getStartTierUpgradeCost,
+} from './game/meta';
+import {
   breedPets,
+  clearKennelProgress,
+  createInitialKennel,
   getActiveSquadPets,
   getUnlockedUnions,
   hatchEgg,
@@ -36,14 +43,19 @@ import {
   settleShopRoll,
 } from './game/shop';
 
-type AppGameState = 'title' | 'playing' | 'shop' | 'paused' | 'gameover';
+type AppGameState = 'playing' | 'shop' | 'paused' | 'gameover';
 
-function readAutostartParam(): boolean {
-  if (typeof window === 'undefined') return false;
-  return new URLSearchParams(window.location.search).get('autostart') === '1';
-}
+const MODE_LABELS: Record<GameModeId, string> = {
+  training_range: 'Range',
+  standard: 'Standard',
+  boss_rush: 'BossRush',
+  elemental_chaos: 'ElemChaos',
+  pet_swarm: 'PetSwarm',
+  new_game: 'NewGame',
+  heist_racer: 'HeistRacer',
+};
 
-function makeHudSnapshot(engine: CasinoArenaEngine): HudSnapshot {
+function makeHudSnapshot(engine: CasinoArenaEngine, mode: GameModeId): HudSnapshot {
   const squad = getActiveSquadPets(engine.kennel);
   return {
     hp: engine.player.hp,
@@ -68,9 +80,12 @@ function makeHudSnapshot(engine: CasinoArenaEngine): HudSnapshot {
     activeTool: engine.activeElemTool,
     toolCooldowns: { ...engine.elemCooldowns },
     dashCd: engine.player.dashCd,
+    dashCharges: engine.player.dashCharges,
+    dashMaxCharges: engine.player.dashMaxCharges,
     burstCd: engine.player.burstCd,
     snareCd: engine.player.snareCd,
     weaponsCount: engine.shop.weapons.length,
+    weaponLabels: engine.shop.weapons.map((w) => `${WEAPON_DEFS[w.id]?.name ?? w.id} ${w.tier}*`),
     relicsCount: engine.shop.relics.length,
     petsCount: (squad.mount ? 1 : 0) + squad.allies.length,
     unionsCount: getUnlockedUnions(engine.kennel).length,
@@ -78,25 +93,45 @@ function makeHudSnapshot(engine: CasinoArenaEngine): HudSnapshot {
     bossDefeated: engine.bossDefeated,
     streak: engine.collectionStreak,
     streakMult: Number(engine.getStreakDamageMult().toFixed(2)),
+    enemiesCount: engine.enemies.length,
+    modeName: MODE_LABELS[mode],
+    isTrainingRange: mode === 'training_range',
+    rollingDps: engine.getRollingDps(5),
+    peakHit: engine.peakHit,
+    reactionsTotal: engine.reactionCounts.total,
+    reactionBreakdown: { ...engine.reactionCounts },
+    isHeistRacer: mode === 'heist_racer' || engine.heistMode,
+    heistPhase: engine.heistPhase,
+    heatLevel: engine.heatLevel,
+    portalCountdown: engine.portalCountdown,
+    trackSpeedKmh: Math.round(Math.hypot(engine.player.vx, engine.player.vy) * 0.45),
+    overdriveCharge: engine.overdriveCharge,
+    anchorCd: engine.anchorCd,
+    nextAnchorKind: engine.nextAnchorKind,
   };
 }
 
 export default function App() {
-  const initialAutostart = readAutostartParam();
-  const [gameState, setGameState] = useState<AppGameState>(initialAutostart ? 'playing' : 'title');
-  const [showGuide, setShowGuide] = useState(false);
+  const [gameState, setGameState] = useState<AppGameState>('playing');
+  const [gameMode, setGameMode] = useState<GameModeId>('training_range');
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [rollState, setRollState] = useState<RollState>('IDLE');
-  const [shopTicker, setShopTicker] = useState(
-    'Breed pets, splice mutations, craft your next Atlas Map, or gamble a Vaal Orb.'
-  );
+  const [shopTicker, setShopTicker] = useState('Hideout ready.');
   const [, setShopTick] = useState(0);
   const [summary, setSummary] = useState<RunSummarySnapshot | null>(null);
   const [levelChoices, setLevelChoices] = useState<LevelDraftDef[] | null>(null);
+  const [openedHideoutFromArena, setOpenedHideoutFromArena] = useState(false);
+
+  // Mechanics Lab / Sandbox state
+  const [labOpen, setLabOpen] = useState(false);
+  const [godMode, setGodMode] = useState(false);
+  const [timeScale, setTimeScale] = useState(1);
+  const [simPaused, setSimPaused] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const gameStateRef = useRef<AppGameState>(initialAutostart ? 'playing' : 'title');
-  const showGuideRef = useRef(false);
+  const gameStateRef = useRef<AppGameState>('playing');
+  const timeScaleRef = useRef(1);
+  const simPausedRef = useRef(false);
   const keysPressedRef = useRef<Set<string>>(new Set());
   const mouseDownRef = useRef(false);
   const aimCanvasRef = useRef<{ x: number; y: number }>({
@@ -107,7 +142,7 @@ export default function App() {
 
   const engineRef = useRef<CasinoArenaEngine | null>(null);
   if (!engineRef.current) {
-    engineRef.current = new CasinoArenaEngine(Date.now() & 0xffffff, {
+    const initial = new CasinoArenaEngine(Date.now() & 0xffffff, {
       onSound: (kind, arg) => {
         if (kind === 'shot') AudioFX.playShot(arg ?? 0);
         else if (kind === 'hit') AudioFX.playHit(false);
@@ -118,12 +153,16 @@ export default function App() {
         else if (kind === 'beam') AudioFX.playLootBeam(arg ?? 1);
       },
     });
+    initial.setupTrainingRange();
+    engineRef.current = initial;
   }
+
+  const gameModeRef = useRef<GameModeId>('training_range');
 
   const [draftMap, setDraftMap] = useState<AtlasMapNode>(() =>
     generateAtlasMap(Math.min(10, engineRef.current!.highestTier), engineRef.current!.rng)
   );
-  const [hud, setHud] = useState<HudSnapshot>(() => makeHudSnapshot(engineRef.current!));
+  const [hud, setHud] = useState<HudSnapshot>(() => makeHudSnapshot(engineRef.current!, 'training_range'));
 
   const syncBodyState = useCallback((next: AppGameState) => {
     gameStateRef.current = next;
@@ -138,31 +177,39 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    showGuideRef.current = showGuide;
-  }, [showGuide]);
+    timeScaleRef.current = timeScale;
+  }, [timeScale]);
 
-  const enterHideout = useCallback(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    keysPressedRef.current.clear();
-    mouseDownRef.current = false;
-    setLevelChoices(null);
+  useEffect(() => {
+    simPausedRef.current = simPaused;
+  }, [simPaused]);
 
-    offerWaveRelics(engine.shop);
-    const roll = commitShopRoll(engine.shop, true);
-    if (roll.ok) {
-      settleShopRoll(engine.shop, roll.newSlots);
-    }
-    const nextTier = Math.min(10, engine.highestTier);
-    setDraftMap(generateAtlasMap(nextTier, engine.rng));
-    setRollState('IDLE');
-    setShopTicker(
-      `Extracted from ${engine.currentMap.name}! Craft Atlas Tier ${nextTier}, hatch/breed pets, or Vaal your loot.`
-    );
-    setShopTick((t) => t + 1);
-    syncBodyState('shop');
-    AudioFX.playMerge(3, 1);
-  }, [syncBodyState]);
+  const enterHideout = useCallback(
+    (fromArena = false) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      keysPressedRef.current.clear();
+      mouseDownRef.current = false;
+      setLevelChoices(null);
+      setOpenedHideoutFromArena(fromArena);
+
+      if (!fromArena) {
+        offerWaveRelics(engine.shop);
+      }
+      const roll = commitShopRoll(engine.shop, true);
+      if (roll.ok) {
+        settleShopRoll(engine.shop, roll.newSlots);
+      }
+      const nextTier = Math.min(10, engine.highestTier);
+      setDraftMap(generateAtlasMap(nextTier, engine.rng));
+      setRollState('IDLE');
+      setShopTicker(fromArena ? 'Sandbox Hideout' : `Extracted ${engine.currentMap.name}`);
+      setShopTick((t) => t + 1);
+      syncBodyState('shop');
+      AudioFX.playMerge(3, 1);
+    },
+    [syncBodyState]
+  );
 
   const handleGameOver = useCallback(
     (victory: boolean) => {
@@ -197,23 +244,28 @@ export default function App() {
   useEffect(() => {
     const engine = engineRef.current;
     if (!engine) return;
-    engine.callbacks.onWaveClear = enterHideout;
+    engine.callbacks.onWaveClear = () => enterHideout(false);
     engine.callbacks.onGameOver = handleGameOver;
     engine.callbacks.onLevelDraft = handleLevelDraft;
   }, [enterHideout, handleGameOver, handleLevelDraft]);
 
-  const startNewRun = useCallback(() => {
+  const startNewRun = useCallback((overrideMode?: GameModeId) => {
     if (suspenseTimerRef.current) {
       window.clearTimeout(suspenseTimerRef.current);
       suspenseTimerRef.current = null;
     }
     AudioFX.init();
+    const activeMode = overrideMode ?? gameModeRef.current;
+    gameModeRef.current = activeMode;
+    setGameMode(activeMode);
+
+    engineRef.current?.persistMeta();
     const prevKennel = engineRef.current?.kennel;
     const prevTier = engineRef.current?.highestTier ?? 1;
     const fresh = new CasinoArenaEngine(
       (Date.now() ^ 0x9e3779b9) >>> 0,
       {
-        onWaveClear: enterHideout,
+        onWaveClear: () => enterHideout(false),
         onGameOver: handleGameOver,
         onLevelDraft: handleLevelDraft,
         onSound: (kind, arg) => {
@@ -229,21 +281,48 @@ export default function App() {
       prevKennel,
       prevTier
     );
+    fresh.godMode = godMode;
+
+    if (activeMode === 'training_range') {
+      fresh.setupTrainingRange();
+    } else if (activeMode === 'new_game') {
+      fresh.setupBlankStage();
+    } else if (activeMode === 'heist_racer') {
+      fresh.setupHeistRacer();
+    } else if (activeMode === 'boss_rush') {
+      fresh.shop.gold += 30;
+      fresh.giveRandomWeapon();
+      fresh.giveRandomWeapon();
+      fresh.spawnEnemy('boss', -60);
+      fresh.bossSpawnedForWave = true;
+    } else if (activeMode === 'elemental_chaos') {
+      fresh.shop.gold += 25;
+      fresh.shop.freeRerolls += 3;
+      fresh.floor.paintCircle(fresh.player.x - 90, fresh.player.y, 75, 'water');
+      fresh.floor.paintCircle(fresh.player.x + 90, fresh.player.y, 75, 'oil');
+    } else if (activeMode === 'pet_swarm') {
+      fresh.shop.gold += 20;
+      fresh.forge.vaalOrbs += 3;
+      fresh.dropTestEgg();
+      fresh.dropTestEgg();
+      fresh.dropTestEgg();
+    }
+
     engineRef.current = fresh;
     keysPressedRef.current.clear();
     mouseDownRef.current = false;
     setLevelChoices(null);
     setSummary(null);
     setRollState('IDLE');
-    setShowGuide(false);
+    setOpenedHideoutFromArena(false);
     setDraftMap(generateAtlasMap(1, fresh.rng));
-    setHud(makeHudSnapshot(fresh));
+    setHud(makeHudSnapshot(fresh, activeMode));
     syncBodyState('playing');
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
     canvasRef.current?.focus();
-  }, [enterHideout, handleGameOver, handleLevelDraft, syncBodyState]);
+  }, [enterHideout, godMode, handleGameOver, handleLevelDraft, syncBodyState]);
 
   const toggleAudio = useCallback(() => {
     const next = AudioFX.toggle();
@@ -259,9 +338,10 @@ export default function App() {
   }, [syncBodyState]);
 
   const resumeGame = useCallback(() => {
-    if (gameStateRef.current === 'paused') {
+    if (gameStateRef.current === 'paused' || gameStateRef.current === 'shop') {
       keysPressedRef.current.clear();
       mouseDownRef.current = false;
+      setOpenedHideoutFromArena(false);
       syncBodyState('playing');
       canvasRef.current?.focus();
     }
@@ -299,19 +379,6 @@ export default function App() {
       const code = e.code;
       const state = gameStateRef.current;
 
-      if (showGuideRef.current) {
-        if (code === 'Escape') setShowGuide(false);
-        return;
-      }
-
-      if (state === 'title') {
-        if (code === 'Enter' || code === 'Space') {
-          e.preventDefault();
-          startNewRun();
-        }
-        return;
-      }
-
       if (code === 'KeyM' && !e.repeat) {
         toggleAudio();
         return;
@@ -328,34 +395,44 @@ export default function App() {
           startNewRun();
           return;
         }
+        if (code === 'KeyL' && !e.repeat) {
+          e.preventDefault();
+          setLabOpen((v) => !v);
+          return;
+        }
+        if (code === 'KeyH' && !e.repeat) {
+          e.preventDefault();
+          enterHideout(true);
+          return;
+        }
         if (code === 'Digit1' && !e.repeat) {
           const aim = getAimWorld();
           engineRef.current!.activeElemTool = 'water';
           engineRef.current!.castElementalTool(aim.x, aim.y);
-          setHud(makeHudSnapshot(engineRef.current!));
+          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current));
         } else if (code === 'Digit2' && !e.repeat) {
           const aim = getAimWorld();
           engineRef.current!.activeElemTool = 'oil';
           engineRef.current!.castElementalTool(aim.x, aim.y);
-          setHud(makeHudSnapshot(engineRef.current!));
+          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current));
         } else if (code === 'Digit3' && !e.repeat) {
           const aim = getAimWorld();
           engineRef.current!.activeElemTool = 'fire';
           engineRef.current!.castElementalTool(aim.x, aim.y);
-          setHud(makeHudSnapshot(engineRef.current!));
+          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current));
         } else if (code === 'Digit4' && !e.repeat) {
           const aim = getAimWorld();
           engineRef.current!.activeElemTool = 'shock';
           engineRef.current!.castElementalTool(aim.x, aim.y);
-          setHud(makeHudSnapshot(engineRef.current!));
+          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current));
         } else if (code === 'KeyQ' && !e.repeat) {
           const aim = getAimWorld();
           engineRef.current?.castElementalTool(aim.x, aim.y);
-          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current));
+          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
         } else if ((code === 'KeyC' || code === 'Tab') && !e.repeat) {
           e.preventDefault();
           engineRef.current?.cyclePlayerArm();
-          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current));
+          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
         } else if (code === 'KeyJ') {
           const aim = getAimWorld();
           engineRef.current?.firePlayerPrimary(aim.x, aim.y, { forceCharged: e.shiftKey });
@@ -369,11 +446,20 @@ export default function App() {
           engineRef.current?.triggerSquadBurst();
         } else if (code === 'KeyE' && !e.repeat) {
           engineRef.current?.triggerSnare();
-          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current));
+          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
+        } else if (code === 'KeyG' && !e.repeat) {
+          const aim = getAimWorld();
+          engineRef.current?.deployComboAnchor(aim.x, aim.y);
+          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
         }
         keysPressedRef.current.add(code);
       } else if (state === 'paused') {
         if ((code === 'Escape' || code === 'KeyP') && !e.repeat) {
+          e.preventDefault();
+          resumeGame();
+        }
+      } else if (state === 'shop' && openedHideoutFromArena) {
+        if ((code === 'Escape' || code === 'KeyH') && !e.repeat) {
           e.preventDefault();
           resumeGame();
         }
@@ -398,10 +484,10 @@ export default function App() {
       window.removeEventListener('blur', clearInputs);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [getAimWorld, pauseGame, resumeGame, startNewRun, toggleAudio]);
+  }, [enterHideout, getAimWorld, openedHideoutFromArena, pauseGame, resumeGame, startNewRun, toggleAudio]);
 
   useEffect(() => {
-    if (gameState !== 'playing' && gameState !== 'title') {
+    if (gameState !== 'playing') {
       const engine = engineRef.current;
       const canvas = canvasRef.current;
       const ctx = canvas?.getContext('2d');
@@ -426,12 +512,13 @@ export default function App() {
 
       if (engine && canvas) {
         const ctx = canvas.getContext('2d');
-        if (state === 'playing') {
+        if (state === 'playing' && !simPausedRef.current) {
           const keys = keysPressedRef.current;
           const ix = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
           const iy = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
           const aim = getAimWorld();
-          engine.step(rawDt, {
+          const scaledDt = Math.min(rawDt, 0.05) * timeScaleRef.current;
+          engine.step(scaledDt, {
             x: ix,
             y: iy,
             aimX: aim.x,
@@ -440,20 +527,20 @@ export default function App() {
           });
 
           hudSyncAccum += rawDt;
-          if (hudSyncAccum >= 0.25) {
+          if (hudSyncAccum >= 0.12) {
             hudSyncAccum = 0;
-            const sig = `${Math.round(engine.player.hp)}|${engine.quota}|${engine.xp}|${engine.shop.gold}|${engine.forge.shards}|${engine.kennel.eggs.length}|${Math.ceil(engine.waveTimer)}|${engine.activeArm}|${engine.activeElemTool}|${Math.ceil(engine.player.dashCd)}|${Math.ceil(engine.player.burstCd)}|${Math.ceil(engine.player.snareCd)}|${engine.bossSpawnedForWave}|${engine.bossDefeated}|${Math.round(engine.getStreakDamageMult() * 10)}`;
+            const dps = Math.round(engine.getRollingDps(5));
+            const spdKmh = Math.round(Math.hypot(engine.player.vx, engine.player.vy) * 0.45);
+            const sig = `${Math.round(engine.player.hp)}|${engine.quota}|${engine.xp}|${engine.shop.gold}|${engine.forge.shards}|${engine.kennel.eggs.length}|${Math.ceil(engine.waveTimer)}|${engine.activeArm}|${engine.activeElemTool}|${Math.ceil(engine.player.dashCd)}|${engine.player.dashCharges}|${Math.ceil(engine.player.burstCd)}|${Math.ceil(engine.player.snareCd)}|${engine.bossSpawnedForWave}|${engine.bossDefeated}|${engine.enemies.length}|${dps}|${Math.round(engine.peakHit)}|${engine.reactionCounts.total}|${engine.heistPhase}|${engine.heatLevel}|${Math.ceil(engine.portalCountdown)}|${Math.round(engine.overdriveCharge)}|${spdKmh}|${Math.ceil(engine.anchorCd * 10)}|${engine.nextAnchorKind}`;
             if (sig !== lastSig) {
               lastSig = sig;
-              setHud(makeHudSnapshot(engine));
+              setHud(makeHudSnapshot(engine, gameModeRef.current));
             }
           }
-        } else if (state === 'title') {
-          engine.elapsed += Math.min(rawDt, 0.05);
         }
 
         if (ctx) {
-          renderArenaFrame(ctx, engine, state === 'playing' ? getAimWorld() : null, state === 'title');
+          renderArenaFrame(ctx, engine, getAimWorld(), false);
         }
       }
 
@@ -463,6 +550,180 @@ export default function App() {
     rafId = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(rafId);
   }, [gameState, getAimWorld]);
+
+  // Sandbox Lab Handlers
+  const handleToggleGod = () => {
+    const next = !godMode;
+    setGodMode(next);
+    if (engineRef.current) engineRef.current.godMode = next;
+  };
+
+  const handleStepFrame = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const keys = keysPressedRef.current;
+    const ix = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+    const iy = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
+    const aim = getAimWorld();
+    engine.step(0.016, { x: ix, y: iy, aimX: aim.x, aimY: aim.y, firing: mouseDownRef.current });
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+    const ctx = canvasRef.current?.getContext('2d');
+    if (ctx) renderArenaFrame(ctx, engine, aim, false);
+  };
+
+  const handleSpawnEnemy = (kind: EnemyArchetype) => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.spawnEnemy(kind);
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+  };
+
+  const handleClearEnemies = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.clearEnemies();
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+  };
+
+  const handlePaintFloor = (kind: 'water' | 'oil' | 'fire' | 'shock' | 'clear') => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const { x, y } = engine.player;
+    if (kind === 'clear') {
+      engine.floor.cells.clear();
+    } else if (kind === 'water' || kind === 'oil') {
+      engine.floor.paintCircle(x, y, 80, kind);
+    } else if (kind === 'fire') {
+      engine.floor.igniteAt(x, y);
+    } else if (kind === 'shock') {
+      engine.resolveElectricCast(x, y);
+    }
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+  };
+
+  const handleHeal = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.player.hp = engine.player.maxHp;
+    engine.player.ghostHp = engine.player.maxHp;
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+  };
+
+  const handleGrantResources = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.shop.gold += 50;
+    engine.forge.shards += 20;
+    engine.forge.vaalOrbs += 3;
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+  };
+
+  const handleGiveWeapon = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.giveRandomWeapon();
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+  };
+
+  const handleDropEgg = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.dropTestEgg();
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+  };
+
+  const handleTriggerDraft = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.triggerTestLevelDraft();
+  };
+
+  const handleToggleDummyArmor = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.dummyConfig.armor = !engine.dummyConfig.armor;
+    setShopTick((t) => t + 1);
+  };
+
+  const handleToggleDummyShield = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.dummyConfig.shield = !engine.dummyConfig.shield;
+    engine.syncDummyShields();
+    setShopTick((t) => t + 1);
+  };
+
+  const handleCycleDummyWeakness = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const order: Array<'NONE' | ElementType> = ['NONE', 'FIRE', 'LIGHTNING', 'WATER', 'BLOOD'];
+    const idx = order.indexOf(engine.dummyConfig.weakness);
+    engine.dummyConfig.weakness = order[(idx + 1) % order.length];
+    setShopTick((t) => t + 1);
+  };
+
+  const handleSpawnDummySwarm = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.spawnMovingDummySwarm();
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+  };
+
+  const handleResetRange = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.setupTrainingRange();
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+  };
+
+  const handleResetMetrics = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.resetCombatMetrics();
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+  };
+
+  const handleUpgradeDash = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const cost = getDashChargeUpgradeCost(engine.metaUpgrades.extraDashCharges);
+    if (cost === 0 || engine.forge.shards < cost) return;
+    engine.forge.shards -= cost;
+    engine.metaUpgrades.extraDashCharges += 1;
+    engine.applyMetaUpgrades();
+    engine.persistMeta();
+    AudioFX.playMerge(3, 1);
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+    setShopTick((t) => t + 1);
+  };
+
+  const handleUpgradeStartTier = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const cost = getStartTierUpgradeCost(engine.metaUpgrades.startingWeaponTier);
+    if (cost === 0 || engine.forge.shards < cost) return;
+    engine.forge.shards -= cost;
+    engine.metaUpgrades.startingWeaponTier += 1;
+    engine.applyMetaUpgrades();
+    engine.persistMeta();
+    AudioFX.playMerge(3, 1);
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+    setShopTick((t) => t + 1);
+  };
+
+  const handleUpgradeHaste = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    const cost = getHasteUpgradeCost(engine.metaUpgrades.cooldownHasteRank);
+    if (cost === 0 || engine.forge.shards < cost) return;
+    engine.forge.shards -= cost;
+    engine.metaUpgrades.cooldownHasteRank += 1;
+    engine.applyMetaUpgrades();
+    engine.persistMeta();
+    AudioFX.playMerge(3, 1);
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
+    setShopTick((t) => t + 1);
+  };
 
   // Kennel & Breeding Handlers
   const handleHatchEgg = (eggUid: number) => {
@@ -475,7 +736,7 @@ export default function App() {
       }
       engine.persistMeta();
       AudioFX.playMerge(4, 1);
-      setShopTicker(`Hatched ${pet.name}! ${pet.mutations.length > 0 ? 'With Mutant Gene!' : ''}`);
+      setShopTicker(`Hatched ${pet.name}`);
       setShopTick((t) => t + 1);
     }
   };
@@ -487,7 +748,6 @@ export default function App() {
     engine.kennel.allyUids = engine.kennel.allyUids.filter((id) => id !== petUid);
     engine.persistMeta();
     AudioFX.playCoin(1);
-    setShopTicker('Updated Active Mount.');
     setShopTick((t) => t + 1);
   };
 
@@ -500,7 +760,7 @@ export default function App() {
     } else if (engine.kennel.allyUids.length < CONFIG.MAX_PETS) {
       engine.kennel.allyUids.push(petUid);
     } else {
-      setShopTicker('Ally Squad full (max 3 Allies + 1 Mount). Undeploy one first.');
+      setShopTicker('Ally squad full (3 max)');
       return;
     }
     engine.persistMeta();
@@ -516,10 +776,10 @@ export default function App() {
       engine.shop.gold -= 4;
       engine.persistMeta();
       AudioFX.playSnare();
-      setShopTicker(`Spliced ${res.egg.name}! Hatch it in the Egg Hatchery.`);
+      setShopTicker(`Bred ${res.egg.name}`);
       setShopTick((t) => t + 1);
     } else {
-      setShopTicker(res.reason || 'Breeding failed.');
+      setShopTicker(res.reason || 'Breeding failed');
     }
   };
 
@@ -546,7 +806,7 @@ export default function App() {
     engine.forge.shards += 4;
     engine.persistMeta();
     AudioFX.playCoin(1);
-    setShopTicker('Released pet to wild (+4 Shards).');
+    setShopTicker('Released (+4S)');
     setShopTick((t) => t + 1);
   };
 
@@ -556,7 +816,6 @@ export default function App() {
     if (!engine || tier > engine.highestTier) return;
     setDraftMap(generateAtlasMap(tier, engine.rng));
     AudioFX.playCoin(0);
-    setShopTicker(`Slotted Tier ${tier} Atlas Sector.`);
   };
 
   const handleAlchMap = () => {
@@ -566,7 +825,7 @@ export default function App() {
     const rolled = alchOrChaosMap(draftMap, engine.rng);
     setDraftMap(rolled);
     AudioFX.playMerge(3, 1);
-    setShopTicker(`Crafted ${rolled.name} (+${Math.round((rolled.iiqMult - 1) * 100)}% IIQ)!`);
+    setShopTicker(`Crafted ${rolled.name}`);
     setShopTick((t) => t + 1);
   };
 
@@ -592,14 +851,12 @@ export default function App() {
       return;
     }
     setRollState('SUSPENSE');
-    AudioFX.tone(280, 0.08, 'sine', 0.07);
     suspenseTimerRef.current = window.setTimeout(() => {
       settleShopRoll(engine.shop, res.newSlots);
       setRollState('IDLE');
-      AudioFX.tone(420, 0.1, 'triangle', 0.08);
-      setShopTicker(res.loadedDiceFree ? 'Loaded Dice proc! Free high-tier roll!' : 'Shop refreshed.');
+      setShopTicker('Refreshed.');
       setShopTick((t) => t + 1);
-    }, 240);
+    }, 120);
   };
 
   const handleBuySlot = (idx: number) => {
@@ -613,10 +870,10 @@ export default function App() {
     if (res.merged.length > 0) {
       const m = res.merged[res.merged.length - 1];
       AudioFX.playMerge(m.newTier, engine.shop.mergesCount);
-      setShopTicker(`MERGE! Upgraded ${WEAPON_DEFS[m.id].name} to ${m.newTier}★!`);
+      setShopTicker(`Merged ${WEAPON_DEFS[m.id].name} -> ${m.newTier}*`);
     } else {
       AudioFX.playCoin(1);
-      setShopTicker(`Equipped ${WEAPON_DEFS[res.boughtId!].name}.`);
+      setShopTicker(`Bought ${WEAPON_DEFS[res.boughtId!].name}`);
     }
     setShopTick((t) => t + 1);
   };
@@ -626,8 +883,7 @@ export default function App() {
     if (!engine) return;
     const res = banishShopSlot(engine.shop, idx);
     if (res.ok) {
-      AudioFX.tone(180, 0.14, 'sawtooth', 0.07);
-      setShopTicker(`Banished ${res.banishedName} from the shop pool.`);
+      setShopTicker(`Banished ${res.banishedName}`);
       setShopTick((t) => t + 1);
     }
   };
@@ -641,7 +897,7 @@ export default function App() {
       return;
     }
     AudioFX.playCoin(0);
-    setShopTicker(`Sold weapon for +${res.refund}g.`);
+    setShopTicker(`Sold +${res.refund}g`);
     setShopTick((t) => t + 1);
   };
 
@@ -662,7 +918,7 @@ export default function App() {
     const chosen = selectOfferedRelic(engine.shop, relicId);
     if (chosen) {
       AudioFX.playLootBeam(4);
-      setShopTicker(`Relic Bound: ${chosen.name} (${chosen.inspiration})`);
+      setShopTicker(`Relic: ${chosen.name}`);
       setShopTick((t) => t + 1);
     }
   };
@@ -677,7 +933,7 @@ export default function App() {
       engine.totalGoldEarned += g;
     }
     AudioFX.playCoin(3);
-    setShopTicker(`Collected ${res.storedCount} items to Forge Tray.`);
+    setShopTicker(`Collected ${res.storedCount}`);
     setShopTick((t) => t + 1);
   };
 
@@ -712,7 +968,7 @@ export default function App() {
       fg.selectedSlot = null;
       if (res.ok && res.mergedItem) {
         AudioFX.playMerge(res.newTier, fg.mergeCombo);
-        setShopTicker(`Merged into T${res.newTier} ${res.mergedItem.name}!`);
+        setShopTicker(`Merged T${res.newTier} ${res.mergedItem.name}`);
       }
       setShopTick((t) => t + 1);
     } else {
@@ -728,9 +984,9 @@ export default function App() {
     if (res.length > 0) {
       const top = res[res.length - 1];
       AudioFX.playMerge(top.newTier, res.length);
-      setShopTicker(`Auto-merged ${res.length} pair(s) up to T${top.newTier} ${top.item.name}!`);
+      setShopTicker(`Merged ${res.length}x -> T${top.newTier}`);
     } else {
-      setShopTicker('No matching pairs in Forge Tray to merge.');
+      setShopTicker('No pairs');
     }
     setShopTick((t) => t + 1);
   };
@@ -744,13 +1000,13 @@ export default function App() {
       setShopTicker(out.reason);
     } else if (out.result === 'BRICK') {
       AudioFX.playVaal(true);
-      setShopTicker(`Vaal Orb bricked ${out.itemName} -> +${out.shardRescue} Shards salvaged.`);
+      setShopTicker(`Bricked -> +${out.shardRescue}S`);
     } else if (out.result === 'UPGRADE') {
       AudioFX.playLootBeam(out.item.tier);
-      setShopTicker(`VAAL ASCENSION! +1 Tier -> T${out.item.tier} ${out.item.name}!`);
+      setShopTicker(`Vaal +1 -> T${out.item.tier}`);
     } else {
       AudioFX.playVaal(false);
-      setShopTicker(`VAAL IMPLICIT! ${out.item.name} value surged!`);
+      setShopTicker(`Vaal Implicit: ${out.item.name}`);
     }
     setShopTick((t) => t + 1);
   };
@@ -763,7 +1019,7 @@ export default function App() {
       engine.shop.gold += res.goldGain;
       engine.totalGoldEarned += res.goldGain;
       AudioFX.playCoin(2);
-      setShopTicker(`Cashed in ${res.itemName} for +${res.goldGain} Gold!`);
+      setShopTicker(`Sold +${res.goldGain}g`);
       setShopTick((t) => t + 1);
     }
   };
@@ -775,9 +1031,9 @@ export default function App() {
     if (res.shardGain > 0) {
       engine.shop.gold += res.goldGain;
       AudioFX.playCoin(3);
-      setShopTicker(`Salvaged T1–T2 items for +${res.shardGain} Shards & +${res.goldGain}g.`);
+      setShopTicker(`Salvaged +${res.shardGain}S +${res.goldGain}g`);
     } else {
-      setShopTicker('No T1–T2 items in Forge Tray.');
+      setShopTicker('No T1-T2');
     }
     setShopTick((t) => t + 1);
   };
@@ -788,15 +1044,16 @@ export default function App() {
     engine.forge.shards -= 12;
     engine.forge.vaalOrbs += 1;
     AudioFX.playCoin(1);
-    setShopTicker('Crafted +1 Vaal Orb from 12 Shards.');
+    setShopTicker('+1 Vaal Orb');
     setShopTick((t) => t + 1);
   };
 
   const handleNextWave = () => {
     const engine = engineRef.current;
     if (!engine) return;
+    setOpenedHideoutFromArena(false);
     engine.setupWave(draftMap.tier, draftMap);
-    setHud(makeHudSnapshot(engine));
+    setHud(makeHudSnapshot(engine, gameModeRef.current));
     syncBodyState('playing');
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -806,7 +1063,7 @@ export default function App() {
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0B0F17] flex items-center justify-center">
-      <div className="relative w-full h-full flex items-center justify-center p-2 md:p-4">
+      <div className="relative w-full h-full flex items-center justify-center">
         <canvas
           ref={canvasRef}
           data-testid="arena-canvas"
@@ -844,35 +1101,54 @@ export default function App() {
               engineRef.current?.handlePrimaryRelease(aim.x, aim.y);
             }
           }}
-          className="w-full h-full max-w-[1320px] max-h-[840px] object-contain rounded-xl border border-slate-800/90 shadow-2xl outline-none cursor-crosshair"
+          className="w-full h-full max-w-[1320px] max-h-[840px] object-contain border border-slate-800 outline-none cursor-crosshair"
         />
       </div>
-
-      {gameState === 'title' && (
-        <TitleScreen
-          onStart={startNewRun}
-          onOpenGuide={() => setShowGuide(true)}
-          audioEnabled={audioEnabled}
-          onToggleAudio={toggleAudio}
-        />
-      )}
 
       {gameState === 'playing' && (
         <PlayingHud
           hud={hud}
           audioEnabled={audioEnabled}
+          sandbox={{
+            open: labOpen,
+            godMode,
+            timeScale,
+            simPaused,
+            dummyArmor: engineRef.current?.dummyConfig.armor ?? false,
+            dummyShield: engineRef.current?.dummyConfig.shield ?? false,
+            dummyWeakness: engineRef.current?.dummyConfig.weakness ?? 'NONE',
+            onToggleOpen: () => setLabOpen((v) => !v),
+            onToggleGod: handleToggleGod,
+            onSetTimeScale: setTimeScale,
+            onToggleSimPause: () => setSimPaused((v) => !v),
+            onStepFrame: handleStepFrame,
+            onSpawnEnemy: handleSpawnEnemy,
+            onClearEnemies: handleClearEnemies,
+            onPaintFloor: handlePaintFloor,
+            onHeal: handleHeal,
+            onGrantResources: handleGrantResources,
+            onGiveWeapon: handleGiveWeapon,
+            onDropEgg: handleDropEgg,
+            onTriggerDraft: handleTriggerDraft,
+            onToggleDummyArmor: handleToggleDummyArmor,
+            onToggleDummyShield: handleToggleDummyShield,
+            onCycleDummyWeakness: handleCycleDummyWeakness,
+            onSpawnDummySwarm: handleSpawnDummySwarm,
+            onResetRange: handleResetRange,
+            onResetMetrics: handleResetMetrics,
+          }}
           onSelectTool={(tool: ElemTool) => {
             if (engineRef.current) {
               const aim = getAimWorld();
               engineRef.current.activeElemTool = tool;
               engineRef.current.castElementalTool(aim.x, aim.y);
-              setHud(makeHudSnapshot(engineRef.current));
+              setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
             }
           }}
           onCycleArm={() => {
             if (engineRef.current) {
               engineRef.current.cyclePlayerArm();
-              setHud(makeHudSnapshot(engineRef.current));
+              setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
               canvasRef.current?.focus();
             }
           }}
@@ -885,12 +1161,21 @@ export default function App() {
           onTriggerBurst={() => engineRef.current?.triggerSquadBurst()}
           onTriggerSnare={() => {
             engineRef.current?.triggerSnare();
-            if (engineRef.current) setHud(makeHudSnapshot(engineRef.current));
+            if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
+          }}
+          onDeployAnchor={() => {
+            if (engineRef.current) {
+              const aim = getAimWorld();
+              engineRef.current.deployComboAnchor(aim.x, aim.y);
+              setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
+              canvasRef.current?.focus();
+            }
           }}
           onExtractPortal={() => engineRef.current?.extractNow()}
+          onOpenMenu={pauseGame}
+          onOpenHideout={() => enterHideout(true)}
           onToggleMute={toggleAudio}
-          onPause={pauseGame}
-          onRestart={startNewRun}
+          onRestart={() => startNewRun()}
         />
       )}
 
@@ -901,7 +1186,7 @@ export default function App() {
           onPick={(id) => {
             engineRef.current?.applyLevelDraft(id);
             setLevelChoices(null);
-            if (engineRef.current) setHud(makeHudSnapshot(engineRef.current));
+            if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
             AudioFX.playCoin(2);
             canvasRef.current?.focus();
           }}
@@ -914,6 +1199,8 @@ export default function App() {
           draftMap={draftMap}
           rollState={rollState}
           ticker={shopTicker}
+          canResumeArena={openedHideoutFromArena}
+          onResumeArena={resumeGame}
           onSelectTier={handleSelectTier}
           onAlchMap={handleAlchMap}
           onCorruptMap={handleCorruptMap}
@@ -936,27 +1223,67 @@ export default function App() {
           onSellForgeSlot={handleSellForgeSlot}
           onSalvageLowTiers={handleSalvageLowTiers}
           onBuyVaalOrb={handleBuyVaalOrb}
-          onNextWave={handleNextWave}
+          onNextWave={() => {
+            const engine = engineRef.current;
+            if (!engine) return;
+            setOpenedHideoutFromArena(false);
+            engine.setupWave(draftMap.tier, draftMap);
+            setHud(makeHudSnapshot(engine, gameModeRef.current));
+            syncBodyState('playing');
+            if (document.activeElement instanceof HTMLElement) {
+              document.activeElement.blur();
+            }
+            canvasRef.current?.focus();
+          }}
         />
       )}
 
-      {gameState === 'paused' && (
-        <PauseModal
+      {gameState === 'paused' && engineRef.current && (
+        <MenuModal
+          currentMode={gameMode}
+          highestTier={engineRef.current.highestTier}
+          savedPetsCount={engineRef.current.kennel.pets.length}
+          savedEggsCount={engineRef.current.kennel.eggs.length}
+          audioEnabled={audioEnabled}
+          labOpen={labOpen}
+          metaUpgrades={engineRef.current.metaUpgrades}
+          bankedShards={engineRef.current.forge.shards}
+          onUpgradeDash={handleUpgradeDash}
+          onUpgradeStartTier={handleUpgradeStartTier}
+          onUpgradeHaste={handleUpgradeHaste}
           onResume={resumeGame}
-          onRestart={startNewRun}
-          onTitle={() => syncBodyState('title')}
+          onSelectMode={(mode) => startNewRun(mode)}
+          onOpenHideout={() => enterHideout(true)}
+          onUnlockAllTiers={() => {
+            if (!engineRef.current) return;
+            engineRef.current.highestTier = 10;
+            engineRef.current.persistMeta();
+            setShopTick((t) => t + 1);
+          }}
+          onResetMeta={() => {
+            clearKennelProgress();
+            const freshMeta = clearMetaUpgrades();
+            if (engineRef.current) {
+              engineRef.current.kennel = createInitialKennel(engineRef.current.rng);
+              engineRef.current.highestTier = 1;
+              engineRef.current.metaUpgrades = freshMeta;
+              engineRef.current.forge.shards = 0;
+              engineRef.current.applyMetaUpgrades();
+            }
+            startNewRun(gameModeRef.current);
+          }}
+          onToggleLab={() => {
+            setLabOpen((v) => !v);
+            resumeGame();
+          }}
+          onToggleAudio={toggleAudio}
+          onRestart={() => startNewRun()}
         />
       )}
 
       {gameState === 'gameover' && summary && (
-        <GameOverModal
-          summary={summary}
-          onPlayAgain={startNewRun}
-          onTitle={() => syncBodyState('title')}
-        />
+        <GameOverModal summary={summary} onPlayAgain={() => startNewRun()} />
       )}
-
-      {showGuide && <StudioGuideModal onClose={() => setShowGuide(false)} />}
     </div>
   );
 }

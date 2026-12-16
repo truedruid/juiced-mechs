@@ -290,7 +290,7 @@ export const UNION_SYNERGIES: UnionSynergyDef[] = [
 export const SPECIES_POOL: Record<string, SpeciesDef> = {
   cinder_pup: {
     id: 'cinder_pup',
-    name: 'Cinder Hound',
+    name: 'Liger Core',
     element: 'FIRE',
     baseAtk: 13,
     baseSpd: 4,
@@ -301,7 +301,7 @@ export const SPECIES_POOL: Record<string, SpeciesDef> = {
   },
   spark_imp: {
     id: 'spark_imp',
-    name: 'Volt Imp',
+    name: 'Storm Raptor',
     element: 'LIGHTNING',
     baseAtk: 12,
     baseSpd: 5,
@@ -312,7 +312,7 @@ export const SPECIES_POOL: Record<string, SpeciesDef> = {
   },
   mire_wisp: {
     id: 'mire_wisp',
-    name: 'Tide Wisp',
+    name: 'Shadow Fox',
     element: 'WATER',
     baseAtk: 11,
     baseSpd: 5,
@@ -323,7 +323,7 @@ export const SPECIES_POOL: Record<string, SpeciesDef> = {
   },
   oil_golem: {
     id: 'oil_golem',
-    name: 'Tar Beetle',
+    name: 'Slick Beetle',
     element: 'OIL',
     baseAtk: 15,
     baseSpd: 3,
@@ -334,7 +334,7 @@ export const SPECIES_POOL: Record<string, SpeciesDef> = {
   },
   vaal_wyrm: {
     id: 'vaal_wyrm',
-    name: 'Vaal Wyrm',
+    name: 'Geno Vaal',
     element: 'BLOOD',
     baseAtk: 16,
     baseSpd: 4,
@@ -648,3 +648,13 @@ export function loadKennelProgress(): { kennel: KennelState; highestTier: number
   }
   return null;
 }
+
+export function clearKennelProgress(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(KENNEL_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
