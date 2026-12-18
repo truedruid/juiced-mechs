@@ -20,6 +20,7 @@ import {
   hatchEgg,
   vaalMutatePet,
 } from './pets';
+import { cloneDefaultGames, filterLauncherGames } from './launcher';
 import { mulberry32 } from './rng';
 import {
   banishShopSlot,
@@ -673,6 +674,123 @@ test('Bodies as Projectiles slam knocked enemies into Pursuit Breakers and crowd
   assert.ok(breaker!.dying || breaker!.hp <= 0, 'fast knocked enemy slamming into Pursuit Breaker should smash it');
 });
 
+test('3D Boost Jump & Aerial Plunge Slam detonate shockwave and electrify water on landing', () => {
+  const engine = new CasinoArenaEngine(9301);
+  engine.setupBlankStage();
+  engine.enemies = [];
 
+  engine.floor.paintCircle(engine.player.x, engine.player.y, 48, 'water');
+  engine.spawnEnemy('charger');
+  const target = engine.enemies[0];
+  target.x = engine.player.x + 55;
+  target.y = engine.player.y;
+  target.hp = target.maxHp = 999;
 
+  assert.equal(engine.triggerJump(), true);
+  for (let i = 0; i < 8; i++) {
+    engine.step(1 / 60, { x: 0, y: 0, aimX: target.x, aimY: target.y, firing: false });
+  }
+  assert.ok(engine.player.zHeight > 18, 'triggerJump should lift player into 3D air');
+
+  // Switch to Heavy Blade & trigger Plunge Slam
+  engine.activeArm = 'heavy_blade';
+  engine.player.fireCd = 0;
+  engine.firePlayerPrimary(target.x, target.y);
+  assert.equal(engine.player.isPlunging, true);
+
+  for (let i = 0; i < 30; i++) {
+    engine.step(1 / 60, { x: 0, y: 0, aimX: target.x, aimY: target.y, firing: false });
+    if (engine.player.zHeight === 0) break;
+  }
+  assert.equal(engine.player.zHeight, 0);
+  assert.ok(target.hp < 999, 'Plunge Slam landing should damage enemies in shockwave radius');
+  assert.ok(target.zHeight > 0 || target.vz > 0, 'Plunge Slam should pop enemies airborne');
+  assert.ok(engine.floor.sampleAt(engine.player.x, engine.player.y).shockTimer > 0, 'Plunge Slam on water should electrify pool');
+});
+
+test('Thermal Steam Updraft lifts player and nearby enemies into 3D air', () => {
+  const engine = new CasinoArenaEngine(9302);
+  engine.setupBlankStage();
+  engine.enemies = [];
+
+  engine.steamClouds.push({ x: engine.player.x, y: engine.player.y, r: 65, life: 5 });
+  engine.spawnEnemy('swarmer');
+  const foe = engine.enemies[0];
+  foe.x = engine.player.x + 28;
+  foe.y = engine.player.y;
+
+  engine.step(1 / 60, { x: 0, y: 0, aimX: foe.x, aimY: foe.y, firing: false });
+  assert.ok(engine.player.zHeight > 0 && engine.player.vz > 200, 'Steam cloud should trigger vertical thermal updraft');
+  assert.ok(foe.vz > 200, 'Steam updraft should also launch close enemies airborne');
+});
+
+test('Air-Juggle Ground-Slam triggers AIR-SLAM shockwave and Anti-Air crit hits airborne targets', () => {
+  const engine = new CasinoArenaEngine(9303);
+  engine.setupBlankStage();
+  engine.enemies = [];
+
+  engine.spawnEnemy('swarmer');
+  engine.spawnEnemy('charger');
+  const airborne = engine.enemies[0];
+  const bystander = engine.enemies[1];
+  airborne.x = engine.player.x + 90;
+  airborne.y = engine.player.y;
+  airborne.zHeight = 36;
+  airborne.hp = airborne.maxHp = 999;
+
+  bystander.x = airborne.x + 28;
+  bystander.y = airborne.y;
+  bystander.hp = bystander.maxHp = 999;
+
+  // Anti-Air bonus check
+  engine.damageEnemy(airborne, 100, 'LIGHTNING', null, null, 0, 1, 0);
+  assert.equal(999 - airborne.hp, 135, 'Airborne enemy hit by lightning should take 1.35x Anti-Air damage');
+
+  // Air-Juggle ground slam check
+  airborne.vz = -260;
+  for (let i = 0; i < 15; i++) {
+    engine.step(1 / 60, { x: 0, y: 0, aimX: airborne.x, aimY: airborne.y, firing: false });
+    if (airborne.zHeight === 0) break;
+  }
+  assert.equal(airborne.zHeight, 0);
+  assert.ok(bystander.hp < 999, 'Airborne enemy slamming into ground should trigger AIR-SLAM AoE damage on neighbors');
+});
+
+test('Launcher filters organize all 6 views and applyMechanicConfig gates active subsystems', () => {
+  const games = cloneDefaultGames();
+  games[0].lastPlayedAt = 200;
+  games[1].lastPlayedAt = 500;
+
+  assert.equal(filterLauncherGames(games, 'all').some((g) => g.status === 'archived'), false);
+  assert.ok(filterLauncherGames(games, 'experiments').every((g) => g.status === 'experiment'));
+  assert.ok(filterLauncherGames(games, 'favorites').every((g) => g.favorite && g.status !== 'archived'));
+  const recent = filterLauncherGames(games, 'recently_played');
+  assert.equal(recent.length, 2);
+  assert.equal(recent[0].id, games[1].id);
+  assert.ok(filterLauncherGames(games, 'in_development').every((g) => g.status === 'in_development'));
+  assert.ok(filterLauncherGames(games, 'archived').every((g) => g.status === 'archived'));
+
+  const engine = new CasinoArenaEngine(9401);
+  engine.applyMechanicConfig({
+    baseStage: 'blank',
+    heistTrack: false,
+    floorAlchemy: false,
+    comboAnchors: false,
+    verticality3d: false,
+    petSwarm: false,
+    obstaclesPlayground: true,
+    startingGold: 33,
+    startingWeapons: 2,
+    timeScale: 1,
+    skinPreset: 'stealth_slate',
+    cameraPreset: 'iso',
+  });
+
+  assert.equal(engine.shop.gold, 33);
+  assert.equal(engine.shop.weapons.length, 2);
+  assert.ok(engine.obstacles.length > 0, 'obstaclesPlayground should spawn interactive obstacles');
+  assert.equal(engine.triggerJump(), false, 'disabled verticality3d should gate jump');
+  assert.equal(engine.deployComboAnchor(engine.player.x + 60, engine.player.y), null, 'disabled comboAnchors should gate anchor deployment');
+  assert.equal(engine.castElementalTool(engine.player.x + 60, engine.player.y), false, 'disabled floorAlchemy should gate floor casting');
+});
 

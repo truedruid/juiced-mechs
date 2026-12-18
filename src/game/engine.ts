@@ -29,6 +29,7 @@ import {
 } from './meta';
 import { RngFn, mulberry32 } from './rng';
 import { OwnedWeapon, ShopState, createInitialShopState, hasRelic } from './shop';
+import type { MechanicConfig } from './launcher';
 
 export type EnemyArchetype = 'swarmer' | 'kiter' | 'charger' | 'wild' | 'boss' | 'pylon' | 'dummy';
 
@@ -63,6 +64,8 @@ export interface Enemy extends ReactableEntity {
   dummyMaxShield?: number;
   bossLeakMask?: number;
   breakerMat?: 'water' | 'oil';
+  zHeight: number;
+  vz: number;
 }
 
 export interface ArenaObstacle {
@@ -132,6 +135,8 @@ export interface Projectile {
   infusedFire?: boolean;
   warpOnEnd?: boolean;
   chainOnEnd?: boolean;
+  zHeight?: number;
+  vz?: number;
   hitIds: Set<number>;
 }
 
@@ -163,6 +168,7 @@ export interface PooledParticle {
 export interface FloatingText {
   x: number;
   y: number;
+  zHeight?: number;
   vy: number;
   text: string;
   color: string;
@@ -181,7 +187,7 @@ export interface ShockRing {
 }
 
 export interface LightningArc {
-  segments: Array<{ x1: number; y1: number; x2: number; y2: number }>;
+  segments: Array<{ x1: number; y1: number; z1?: number; x2: number; y2: number; z2?: number }>;
   life: number;
   maxLife: number;
   color?: string;
@@ -254,6 +260,11 @@ export class CasinoArenaEngine {
   aiPrimerCd = 0;
   nextBreakerAt = 3.5;
   nextVaultAt = 5.5;
+  enableFloorAlchemy = true;
+  enableVerticality = true;
+  enableComboAnchors = true;
+  enablePets = true;
+  enableObstacles = true;
   private procDepth = 0;
   metaUpgrades: MetaUpgrades;
   dummyConfig: { armor: boolean; shield: boolean; weakness: 'NONE' | ElementType } = {
@@ -314,6 +325,11 @@ export class CasinoArenaEngine {
     wasFiring: false,
     chargeAimX: CONFIG.ARENA_WIDTH / 2 + 120,
     chargeAimY: CONFIG.ARENA_HEIGHT / 2,
+    zHeight: 0,
+    vz: 0,
+    jumpCd: 0,
+    jumpMaxCd: 1.35,
+    isPlunging: false,
   };
 
   activeArm: PlayerArmId = 'bolts';
@@ -339,6 +355,8 @@ export class CasinoArenaEngine {
   particles: PooledParticle[] = [];
   private particleCursor = 0;
   floatingTexts: FloatingText[] = [];
+  combatLog: Array<{ id: number; t: number; text: string; color: string }> = [];
+  private nextLogId = 1;
   shockRings: ShockRing[] = [];
   lightningArcs: LightningArc[] = [];
 
@@ -451,6 +469,10 @@ export class CasinoArenaEngine {
     this.player.y = this.height / 2;
     this.player.vx = 0;
     this.player.vy = 0;
+    this.player.zHeight = 0;
+    this.player.vz = 0;
+    this.player.jumpCd = 0;
+    this.player.isPlunging = false;
     this.player.invulnTimer = 0.7;
     this.player.chargeTime = 0;
     this.player.wasFiring = false;
@@ -567,9 +589,41 @@ export class CasinoArenaEngine {
     p.size = size;
   }
 
-  addFloatingText(x: number, y: number, text: string, color = '#fff', life = 0.55): void {
+  addFloatingText(x: number, y: number, text: string, color = '#fff', life = 0.55, zHeight = 0): void {
     if (this.floatingTexts.length > 16) this.floatingTexts.shift();
-    this.floatingTexts.push({ x, y, vy: -34, text, color, life, maxLife: life });
+    this.floatingTexts.push({ x, y, zHeight, vy: -34, text, color, life, maxLife: life });
+    if (this.combatLog.length >= 40) this.combatLog.shift();
+    this.combatLog.push({ id: this.nextLogId++, t: this.elapsed, text, color });
+  }
+
+  clearCombatLog(): void {
+    this.combatLog = [];
+  }
+
+  triggerJump(): boolean {
+    if (!this.enableVerticality) return false;
+    const p = this.player;
+    if (p.jumpCd > 0 || p.zHeight > 8) return false;
+    p.vz = 365;
+    p.zHeight = Math.max(p.zHeight, 2);
+    p.isPlunging = false;
+    p.jumpCd = p.jumpMaxCd * this.getHasteMult();
+    p.invulnTimer = Math.max(p.invulnTimer, 0.25);
+    p.squashX = 0.82;
+    p.squashY = 1.28;
+    this.shockRings.push({ x: p.x, y: p.y, r: 8, maxR: 54, color: '#38bdf8', life: 0.22, maxLife: 0.22 });
+    this.callbacks.onSound?.('dash');
+
+    const floorCell = this.floor.sampleAt(p.x, p.y);
+    if (floorCell.material === 'water' || floorCell.material === 'oil') {
+      for (const e of this.enemies) {
+        if (!e.dying && e.archetype !== 'boss' && e.archetype !== 'pylon' && Math.hypot(e.x - p.x, e.y - p.y) <= 95) {
+          e.vz = Math.max(e.vz, 175);
+        }
+      }
+    }
+    this.addFloatingText(p.x, p.y - 18, 'BOOST JUMP!', '#38bdf8', 0.55, 24);
+    return true;
   }
 
   triggerDash(inputX: number, inputY: number): boolean {
@@ -587,6 +641,9 @@ export class CasinoArenaEngine {
       this.player.dashCd = this.player.dashMaxCd * this.getHasteMult();
     }
     this.player.invulnTimer = Math.max(this.player.invulnTimer, 0.28);
+    if (this.player.zHeight > 14) {
+      this.player.vz = Math.max(this.player.vz, 115);
+    }
     this.player.squashX = 1.28;
     this.player.squashY = 0.74;
     this.shockRings.push({ x: this.player.x, y: this.player.y, r: 10, maxR: 48, color: '#38bdf8', life: 0.2, maxLife: 0.2 });
@@ -794,6 +851,8 @@ export class CasinoArenaEngine {
       dummyRegenTimer: 0,
       dummyShield: this.dummyConfig.shield ? 100 : 0,
       dummyMaxShield: 100,
+      zHeight: 0,
+      vz: 0,
     });
   }
 
@@ -849,6 +908,9 @@ export class CasinoArenaEngine {
     this.disableAutoWaves = true;
     this.enemies = [];
     this.obstacles = [];
+    this.comboAnchors = [];
+    this.steamClouds = [];
+    this.anchorCd = 0;
     this.shrines = [];
     this.projectiles = [];
     this.pickups = [];
@@ -867,6 +929,9 @@ export class CasinoArenaEngine {
     this.player.y = cy;
     this.player.vx = 0;
     this.player.vy = 0;
+    this.player.zHeight = 0;
+    this.player.vz = 0;
+    this.player.isPlunging = false;
   }
 
   spawnPursuitBreaker(x: number, y: number): void {
@@ -902,6 +967,8 @@ export class CasinoArenaEngine {
       chargeDirY: 0,
       phase2: false,
       breakerMat,
+      zHeight: 0,
+      vz: 0,
     });
   }
 
@@ -955,6 +1022,7 @@ export class CasinoArenaEngine {
   }
 
   deployComboAnchor(x: number, y: number, kind?: ComboAnchorKind): ComboAnchor | null {
+    if (!this.enableComboAnchors && !kind) return null;
     if (this.anchorCd > 0 && !kind) return null;
     const chosen: ComboAnchorKind = kind ?? this.nextAnchorKind;
     if (!kind) {
@@ -1153,6 +1221,85 @@ export class CasinoArenaEngine {
     addObs('crate', cx + 155, cy + 110, 28, 28, 90);
   }
 
+  spawnObstaclePlayground(): void {
+    const cx = this.player.x;
+    const cy = this.player.y;
+    const addObs = (kind: ArenaObstacle['kind'], x: number, y: number, w: number, h: number, hp = 90) => {
+      this.obstacles.push({
+        id: this.nextEntityId++,
+        kind,
+        x,
+        y,
+        w,
+        h,
+        hp,
+        maxHp: hp,
+        respawnTimer: 0,
+        flashTimer: 0,
+      });
+    };
+    addObs('bouncy_wall', cx - 105, cy + 155, 110, 16, 99999);
+    addObs('bouncy_wall', cx + 105, cy + 155, 110, 16, 99999);
+    addObs('crate', cx - 50, cy + 110, 28, 28, 90);
+    addObs('crate', cx + 50, cy + 110, 28, 28, 90);
+  }
+
+  applyMechanicConfig(cfg: MechanicConfig): void {
+    this.enableFloorAlchemy = cfg.floorAlchemy;
+    this.enableVerticality = cfg.verticality3d;
+    this.enableComboAnchors = cfg.comboAnchors;
+    this.enablePets = cfg.petSwarm;
+    this.enableObstacles = cfg.obstaclesPlayground;
+
+    if (cfg.baseStage === 'training_range') {
+      this.setupTrainingRange();
+    } else if (cfg.baseStage === 'blank') {
+      this.setupBlankStage();
+    } else if (cfg.baseStage === 'heist_racer') {
+      this.setupHeistRacer();
+    } else if (cfg.baseStage === 'boss_rush') {
+      this.shop.gold += 16;
+      this.giveRandomWeapon();
+      this.spawnEnemy('boss', -60);
+      this.bossSpawnedForWave = true;
+    } else if (cfg.baseStage === 'elemental_chaos') {
+      this.shop.gold += 11;
+      this.shop.freeRerolls += 3;
+      this.floor.paintCircle(this.player.x - 90, this.player.y, 75, 'water');
+      this.floor.paintCircle(this.player.x + 90, this.player.y, 75, 'oil');
+    } else if (cfg.baseStage === 'pet_swarm') {
+      this.shop.gold += 6;
+      this.forge.vaalOrbs += 3;
+      this.dropTestEgg();
+      this.dropTestEgg();
+      this.dropTestEgg();
+    }
+
+    if (cfg.heistTrack && !this.heistMode) {
+      this.heistMode = true;
+      this.heistPhase = 'RACE';
+      this.heatLevel = 1;
+      this.overdriveCharge = 25;
+      this.spawnPursuitBreaker(this.player.x + 210, this.player.y - 95);
+      this.spawnVaultConvoy(this.player.x + 310, this.player.y);
+    } else if (!cfg.heistTrack) {
+      this.heistMode = false;
+    }
+
+    if (cfg.obstaclesPlayground && this.obstacles.length === 0) {
+      this.spawnObstaclePlayground();
+    } else if (!cfg.obstaclesPlayground) {
+      this.obstacles = [];
+    }
+
+    if (cfg.startingGold > 0) {
+      this.shop.gold = Math.max(this.shop.gold, cfg.startingGold);
+    }
+    while (this.shop.weapons.length < Math.min(6, Math.max(1, cfg.startingWeapons))) {
+      this.giveRandomWeapon();
+    }
+  }
+
   applyLevelDraft(choiceId: string): void {
     if (!this.pendingDraft) return;
     if (choiceId === 'pet_frenzy') this.runFireRateMult *= 1.25;
@@ -1243,6 +1390,7 @@ export class CasinoArenaEngine {
           life: 1.3,
           fromEnemy: false,
           isFireArrow: false,
+          zHeight: this.player.zHeight + 12,
           hitIds: new Set(),
         });
       }
@@ -1282,7 +1430,7 @@ export class CasinoArenaEngine {
     const struck = initialStruck ? new Set<Enemy>(initialStruck) : new Set<Enemy>();
     const chainRange: number = REACTION_CONSTANTS.baseArcRange;
     const chainDmg = Math.max(1, Math.round(arrivalDmg * 0.72));
-    const chainSegs: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+    const chainSegs: Array<{ x1: number; y1: number; z1?: number; x2: number; y2: number; z2?: number }> = [];
     let chainedCount = 0;
 
     let frontier: Enemy[] = [...struck];
@@ -1301,7 +1449,7 @@ export class CasinoArenaEngine {
         struck.add(nearest);
         frontier = [nearest];
         chainedCount++;
-        chainSegs.push({ x1: originX, y1: originY, x2: nearest.x, y2: nearest.y });
+        chainSegs.push({ x1: originX, y1: originY, z1: 12, x2: nearest.x, y2: nearest.y, z2: nearest.zHeight + 12 });
         this.damageEnemy(nearest, chainDmg, 'LIGHTNING', 'ARC!', '#fde047', 85, nearest.x - originX, nearest.y - originY);
         for (let k = 0; k < 4; k++) {
           this.spawnParticle(nearest.x, nearest.y, (this.rng() - 0.5) * 140, (this.rng() - 0.5) * 140, color, 0.18, 2.5);
@@ -1327,7 +1475,7 @@ export class CasinoArenaEngine {
           struck.add(best);
           nextFrontier.push(best);
           chainedCount++;
-          chainSegs.push({ x1: src.x, y1: src.y, x2: best.x, y2: best.y });
+          chainSegs.push({ x1: src.x, y1: src.y, z1: src.zHeight + 12, x2: best.x, y2: best.y, z2: best.zHeight + 12 });
           this.damageEnemy(best, chainDmg, 'LIGHTNING', 'ARC!', '#fde047', 85, best.x - src.x, best.y - src.y);
           for (let k = 0; k < 4; k++) {
             this.spawnParticle(best.x, best.y, (this.rng() - 0.5) * 140, (this.rng() - 0.5) * 140, '#fde047', 0.18, 2.5);
@@ -1528,6 +1676,7 @@ export class CasinoArenaEngine {
           isFireArrow: false,
           warpOnEnd: isPrimaryWarp,
           chainOnEnd: isChainWing,
+          zHeight: p.zHeight + 12,
           hitIds: new Set(),
         });
       }
@@ -1683,6 +1832,7 @@ export class CasinoArenaEngine {
         life: 1.15,
         fromEnemy: false,
         isFireArrow: false,
+        zHeight: p.zHeight + 12,
         hitIds: new Set(),
       });
     }
@@ -1720,6 +1870,18 @@ export class CasinoArenaEngine {
     const isCharged = ctx.forceCharged || ctx.chargeRatio >= 1;
     p.fireCd = (isCharged ? 0.26 : 0.34) / Math.max(0.6, ctx.totalRateMult);
     const baseDmg = Math.round((34 + (this.level - 1) * 5) * ctx.dmgMult * (isCharged ? 1.55 : 1.0));
+
+    // Aerial Plunge Slam trigger when airborne!
+    if (p.zHeight > 18 && !p.isPlunging) {
+      p.isPlunging = true;
+      p.vz = -680;
+      p.vx = Math.cos(baseAng) * 240;
+      p.vy = Math.sin(baseAng) * 240;
+      p.invulnTimer = Math.max(p.invulnTimer, 0.35);
+      this.addFloatingText(p.x, p.y - 20, 'PLUNGE DIVE!', '#f59e0b', 0.65, p.zHeight);
+      this.callbacks.onSound?.('dash');
+      return true;
+    }
 
     // Condition_Dash: Cyclone Tornado spin + 2.1x bowling + pulls oil / burning_oil
     if (ctx.isDashStrike) {
@@ -1831,6 +1993,7 @@ export class CasinoArenaEngine {
   }
 
   castElementalTool(tx: number, ty: number): boolean {
+    if (!this.enableFloorAlchemy) return false;
     const tool = this.activeElemTool;
     if (this.elemCooldowns[tool] > 0) return false;
     const cdr = (hasRelic(this.shop, 'street_chemist') ? 0.7 : 1.0) * this.getHasteMult();
@@ -2115,6 +2278,8 @@ export class CasinoArenaEngine {
       chargeDirY: 0,
       phase2: false,
       wildSpeciesId,
+      zHeight: 0,
+      vz: 0,
     });
   }
 
@@ -2143,6 +2308,11 @@ export class CasinoArenaEngine {
       }
     }
 
+    if (e.zHeight > 14 && (element === 'LIGHTNING' || element === 'FIRE' || label === 'ARC!')) {
+      amount = Math.round(amount * 1.35);
+      label = label && label !== 'ANTI-AIR!' ? `${label} ANTI-AIR!` : 'ANTI-AIR!';
+    }
+
     this.damageLog.push({ t: this.elapsed, dmg: amount });
     if (amount > this.peakHit) this.peakHit = amount;
 
@@ -2151,7 +2321,7 @@ export class CasinoArenaEngine {
       e.dummyShield = (e.dummyShield ?? 0) - absorbed;
       amount -= absorbed;
       if (absorbed > 0) {
-        this.addFloatingText(e.x, e.y - 24, `SHIELD -${absorbed}`, '#38bdf8', 0.45);
+        this.addFloatingText(e.x, e.y - 24, `SHIELD -${absorbed}`, '#38bdf8', 0.45, e.zHeight);
       }
     }
 
@@ -2163,6 +2333,14 @@ export class CasinoArenaEngine {
     if (kForce > 0) {
       e.vx += (kx / km) * kForce;
       e.vy += (ky / km) * kForce;
+      if (
+        kForce >= 175 &&
+        e.archetype !== 'boss' &&
+        e.archetype !== 'pylon' &&
+        e.archetype !== 'dummy'
+      ) {
+        e.vz = Math.max(e.vz, Math.min(340, 175 + kForce * 0.42));
+      }
     }
 
     const col =
@@ -2178,7 +2356,7 @@ export class CasinoArenaEngine {
         : '#f8fafc');
 
     if (amount > 0) {
-      this.addFloatingText(e.x, e.y - 12, label ? `${label} ${amount}` : `${amount}`, col, label ? 0.65 : 0.38);
+      this.addFloatingText(e.x, e.y - 12, label ? `${label} ${amount}` : `${amount}`, col, label ? 0.65 : 0.38, e.zHeight);
     }
     for (let i = 0; i < 4; i++) {
       this.spawnParticle(e.x, e.y, (this.rng() - 0.5) * 110, (this.rng() - 0.5) * 110, col, 0.22);
@@ -2222,6 +2400,8 @@ export class CasinoArenaEngine {
           phase2: false,
           bossRefId: e.id,
           orbitAng: k * Math.PI,
+          zHeight: 16,
+          vz: 0,
         });
       }
       this.addFloatingText(e.x, e.y - 28, 'SHIELD PYLONS!', '#e879f9', 0.9);
@@ -2458,6 +2638,7 @@ export class CasinoArenaEngine {
       this.player.dashCd = Math.max(0, this.player.dashCd - dt);
     }
     if (this.player.dashStrikeTimer > 0) this.player.dashStrikeTimer = Math.max(0, this.player.dashStrikeTimer - dt);
+    if (this.player.jumpCd > 0) this.player.jumpCd = Math.max(0, this.player.jumpCd - dt);
     if (this.player.burstCd > 0) this.player.burstCd = Math.max(0, this.player.burstCd - dt);
     if (this.player.snareCd > 0) this.player.snareCd = Math.max(0, this.player.snareCd - dt);
     if (this.player.fireCd > 0) this.player.fireCd -= dt;
@@ -2555,6 +2736,60 @@ export class CasinoArenaEngine {
       } else if (p.y > botBound) {
         p.y = botBound;
         p.vy = -Math.abs(p.vy) * 0.4;
+      }
+    }
+
+    // 3D Verticality: Steam Updrafts, Gravity & Aerial Plunge Slam Landing
+    if (!p.isPlunging && p.zHeight < 85 && p.vz < 120) {
+      for (const sc of this.steamClouds) {
+        if (Math.hypot(sc.x - p.x, sc.y - p.y) <= sc.r + 18) {
+          p.vz = 375;
+          p.zHeight = Math.max(p.zHeight, 4);
+          this.addFloatingText(p.x, p.y - 24, 'STEAM UPDRAFT!', '#e2e8f0', 0.65, p.zHeight);
+          for (const e of this.enemies) {
+            if (!e.dying && e.archetype !== 'boss' && e.archetype !== 'pylon' && e.archetype !== 'dummy' && Math.hypot(e.x - sc.x, e.y - sc.y) <= sc.r + 28) {
+              e.vz = Math.max(e.vz, 300);
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    const prevZ = p.zHeight;
+    if (p.zHeight > 0 || p.vz > 0) {
+      p.vz -= 940 * dt;
+      p.zHeight += p.vz * dt;
+      if (p.zHeight <= 0) {
+        const impactVz = p.vz;
+        const wasPlunging = p.isPlunging;
+        p.zHeight = 0;
+        p.vz = 0;
+        p.isPlunging = false;
+        if (wasPlunging || (prevZ > 6 && impactVz < -290)) {
+          const plungeR = wasPlunging ? 142 : 98;
+          const plungeDmg = Math.round((wasPlunging ? 46 : 24) * this.getEffectiveDmgMult());
+          this.shockRings.push({ x: p.x, y: p.y, r: 12, maxR: plungeR, color: '#f59e0b', life: 0.34, maxLife: 0.34 });
+          this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.38);
+          for (const e of this.enemies) {
+            if (!e.dying && Math.hypot(e.x - p.x, e.y - p.y) <= plungeR + e.radius) {
+              this.damageEnemy(e, plungeDmg, 'PHYSICAL', wasPlunging ? 'PLUNGE SLAM!' : 'DROP SLAM!', '#f59e0b', 270, e.x - p.x, e.y - p.y);
+            }
+          }
+          for (const anchor of this.comboAnchors) {
+            if (anchor.life > 0 && Math.hypot(anchor.x - p.x, anchor.y - p.y) <= plungeR + anchor.radius) {
+              this.detonateAnchor(anchor, 'LIGHTNING', 260);
+            }
+          }
+          const landCell = this.floor.sampleAt(p.x, p.y);
+          if (landCell.material === 'water') {
+            this.floor.electrifyAt(p.x, p.y, { pulseDuration: 0.35 }, (ev) => this.handleReactionEvent(ev));
+          } else if (landCell.material === 'oil') {
+            this.floor.igniteAt(p.x, p.y, { hopDelay: 0.03 }, (ev) => this.handleReactionEvent(ev));
+          }
+          this.addFloatingText(p.x, p.y - 26, wasPlunging ? 'PLUNGE SLAM!' : 'SHOCK LANDING!', '#f59e0b', 0.85);
+          this.callbacks.onSound?.('heavy');
+        }
       }
     }
 
@@ -2923,6 +3158,9 @@ export class CasinoArenaEngine {
       pr.life -= dt;
       pr.x += pr.vx * dt;
       pr.y += pr.vy * dt;
+      if (pr.zHeight !== undefined && pr.zHeight > 12) {
+        pr.zHeight = Math.max(12, pr.zHeight - 60 * dt);
+      }
 
       if (this.heistMode && !pr.fromEnemy && pr.bouncesLeft > 0) {
         const topRail = this.height / 2 - this.trackHalfHeight;
@@ -2936,7 +3174,7 @@ export class CasinoArenaEngine {
       }
 
       if (pr.fromEnemy) {
-        if (Math.hypot(pr.x - p.x, pr.y - p.y) <= p.radius + 6) {
+        if (Math.hypot(pr.x - p.x, pr.y - p.y) <= p.radius + 6 && Math.abs(p.zHeight - (pr.zHeight ?? 0)) < 32) {
           pr.life = 0;
           if (p.invulnTimer <= 0) {
             if (!this.godMode) {
@@ -3312,6 +3550,32 @@ export class CasinoArenaEngine {
       e.x += e.vx * dt;
       e.y += e.vy * dt;
 
+      // 3D Enemy Verticality: Air-Juggle gravity & Ground-Slam Shockwave!
+      if (e.zHeight > 0 || e.vz > 0) {
+        e.vz -= 880 * dt;
+        e.zHeight += e.vz * dt;
+        if (e.zHeight <= 0) {
+          const impactVz = e.vz;
+          e.zHeight = 0;
+          e.vz = 0;
+          if (impactVz < -200) {
+            this.shockRings.push({ x: e.x, y: e.y, r: 8, maxR: 78, color: '#fde047', life: 0.28, maxLife: 0.28 });
+            const slamDmg = Math.round(18 * this.getEffectiveDmgMult());
+            for (const other of this.enemies) {
+              if (other !== e && !other.dying && Math.hypot(other.x - e.x, other.y - e.y) <= 80 + other.radius) {
+                this.damageEnemy(other, slamDmg, 'PHYSICAL', 'AIR-SLAM!', '#fde047', 145, other.x - e.x, other.y - e.y);
+              }
+            }
+            if (e.wetTimer > 0) {
+              this.floor.paintCircle(e.x, e.y, 34, 'water', (ev) => this.handleReactionEvent(ev));
+            } else if (e.burnTimer > 0) {
+              this.floor.igniteAt(e.x, e.y, { hopDelay: 0.03 }, (ev) => this.handleReactionEvent(ev));
+            }
+            this.addFloatingText(e.x, e.y - 18, 'AIR-SLAM!', '#fde047', 0.65);
+          }
+        }
+      }
+
       // Keep distant non-boss chasers leashed to the active viewport perimeter on infinite maps
       if (e.archetype !== 'boss' && Math.hypot(e.x - p.x, e.y - p.y) > 980) {
         const ang = this.rng() * Math.PI * 2;
@@ -3348,7 +3612,7 @@ export class CasinoArenaEngine {
         }
       }
 
-      if (dist < p.radius + e.radius && p.invulnTimer <= 0) {
+      if (dist < p.radius + e.radius && p.invulnTimer <= 0 && Math.abs(p.zHeight - e.zHeight) < 32) {
         if (!this.godMode) {
           p.hp = Math.max(0, p.hp - e.dmg);
           this.damageTaken += e.dmg;

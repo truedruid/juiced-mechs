@@ -25,18 +25,36 @@ interface MenuModalProps {
   savedEggsCount: number;
   audioEnabled: boolean;
   labOpen: boolean;
+  neonVfx: boolean;
+  showDamageText: boolean;
+  combatLog: Array<{ id: number; t: number; text: string; color: string }>;
+  rollingDps: number;
+  peakHit: number;
+  reactionsTotal: number;
+  reactionBreakdown: {
+    steam: number;
+    transmute_oil: number;
+    ignite_pool: number;
+    shock_pool: number;
+    overload: number;
+  };
   metaUpgrades: MetaUpgrades;
   bankedShards: number;
   onUpgradeDash: () => void;
   onUpgradeStartTier: () => void;
   onUpgradeHaste: () => void;
   onResume: () => void;
+  onOpenLauncher: () => void;
   onSelectMode: (mode: GameModeId) => void;
   onOpenHideout: () => void;
   onUnlockAllTiers: () => void;
   onResetMeta: () => void;
   onToggleLab: () => void;
   onToggleAudio: () => void;
+  onToggleNeonVfx: () => void;
+  onToggleDamageText: () => void;
+  onResetMetrics: () => void;
+  onClearCombatLog: () => void;
   onRestart: () => void;
 }
 
@@ -57,18 +75,30 @@ export const MenuModal: React.FC<MenuModalProps> = ({
   savedEggsCount,
   audioEnabled,
   labOpen,
+  neonVfx,
+  showDamageText,
+  combatLog,
+  rollingDps,
+  peakHit,
+  reactionsTotal,
+  reactionBreakdown,
   metaUpgrades,
   bankedShards,
   onUpgradeDash,
   onUpgradeStartTier,
   onUpgradeHaste,
   onResume,
+  onOpenLauncher,
   onSelectMode,
   onOpenHideout,
   onUnlockAllTiers,
   onResetMeta,
   onToggleLab,
   onToggleAudio,
+  onToggleNeonVfx,
+  onToggleDamageText,
+  onResetMetrics,
+  onClearCombatLog,
   onRestart,
 }) => {
   const rowBtn =
@@ -88,13 +118,22 @@ export const MenuModal: React.FC<MenuModalProps> = ({
       >
         <div className="flex items-center justify-between border-b border-slate-800 pb-2">
           <span className="font-bold text-white">MENU</span>
-          <button
-            type="button"
-            onClick={onResume}
-            className="px-2 py-0.5 border border-emerald-500 bg-emerald-950/60 text-emerald-300 cursor-pointer"
-          >
-            Close [Esc]
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onOpenLauncher}
+              className="px-2 py-0.5 border border-amber-500/70 bg-amber-950/30 text-amber-200 cursor-pointer"
+            >
+              Launcher
+            </button>
+            <button
+              type="button"
+              onClick={onResume}
+              className="px-2 py-0.5 border border-emerald-500 bg-emerald-950/60 text-emerald-300 cursor-pointer"
+            >
+              Close [Esc]
+            </button>
+          </div>
         </div>
 
         {/* Modes / More Games List */}
@@ -177,6 +216,77 @@ export const MenuModal: React.FC<MenuModalProps> = ({
           >
             Reset Meta Save
           </button>
+        </div>
+
+        {/* Display & VFX Toggles */}
+        <div className="flex flex-col gap-1 border-t border-slate-800 pt-2">
+          <div className="text-[10px] text-slate-400">DISPLAY &amp; VFX</div>
+          <button
+            type="button"
+            onClick={onToggleNeonVfx}
+            className={`${rowBtn} flex items-center justify-between`}
+          >
+            <span>Neon Bloom &amp; VFX</span>
+            <span className={neonVfx ? 'text-amber-300 font-bold' : 'text-slate-400'}>
+              {neonVfx ? 'ON' : 'OFF'}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleDamageText}
+            className={`${rowBtn} flex items-center justify-between`}
+          >
+            <span>Damage &amp; World Text</span>
+            <span className={showDamageText ? 'text-amber-300 font-bold' : 'text-slate-400'}>
+              {showDamageText ? 'ON' : 'OFF'}
+            </span>
+          </button>
+        </div>
+
+        {/* Combat Log & Telemetry */}
+        <div className="flex flex-col gap-1.5 border-t border-slate-800 pt-2">
+          <div className="flex items-center justify-between text-[10px] text-slate-400">
+            <span>COMBAT LOG</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={onResetMetrics}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                Reset
+              </button>
+              <button
+                type="button"
+                onClick={onClearCombatLog}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          </div>
+          <div className="bg-slate-950/90 border border-slate-800 px-2 py-1.5 text-[10px] space-y-0.5">
+            <div className="flex items-center justify-between">
+              <span className="text-emerald-300 font-bold">DPS(5s): {Math.round(rollingDps)}</span>
+              <span className="text-amber-300">Peak: {Math.round(peakHit)}</span>
+            </div>
+            <div className="text-sky-300">
+              Rx:{reactionsTotal} · Stm:{reactionBreakdown.steam} Oil:{reactionBreakdown.transmute_oil} Ign:{reactionBreakdown.ignite_pool} Shk:{reactionBreakdown.shock_pool} Ovl:{reactionBreakdown.overload}
+            </div>
+          </div>
+          <div className="max-h-36 overflow-y-auto bg-slate-950/90 border border-slate-800 p-1.5 flex flex-col gap-0.5 text-[10px]">
+            {combatLog.length === 0 ? (
+              <div className="text-slate-500">No events logged yet.</div>
+            ) : (
+              [...combatLog].reverse().map((entry) => (
+                <div key={entry.id} className="flex items-baseline gap-1.5 leading-tight">
+                  <span className="text-slate-500 shrink-0">{entry.t.toFixed(1)}s</span>
+                  <span style={{ color: entry.color }} className="truncate">
+                    {entry.text}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
         </div>
 
         {/* Tools & Run */}

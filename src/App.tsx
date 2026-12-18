@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { DeveloperPerfSnapshot, LauncherShell } from './components/LauncherShell';
 import { LevelDraftModal } from './components/LevelDraftModal';
 import { GameOverModal, GameModeId, MenuModal, RunSummarySnapshot } from './components/Modals';
 import { HudSnapshot, PlayingHud } from './components/PlayingHud';
@@ -16,6 +17,14 @@ import {
   vaalCorruptSlot,
 } from './game/forge';
 import {
+  LauncherDestination,
+  LauncherGameEntry,
+  LibraryFilter,
+  cloneDefaultGames,
+  loadLauncherGames,
+  saveLauncherGames,
+} from './game/launcher';
+import {
   clearMetaUpgrades,
   getDashChargeUpgradeCost,
   getHasteUpgradeCost,
@@ -30,7 +39,7 @@ import {
   hatchEgg,
   vaalMutatePet,
 } from './game/pets';
-import { renderArenaFrame } from './game/renderer';
+import { ArenaRenderer3D, CameraPreset } from './game/renderer3d';
 import {
   RollState,
   banishShopSlot,
@@ -43,7 +52,7 @@ import {
   settleShopRoll,
 } from './game/shop';
 
-type AppGameState = 'playing' | 'shop' | 'paused' | 'gameover';
+type AppGameState = 'launcher' | 'playing' | 'shop' | 'paused' | 'gameover';
 
 const MODE_LABELS: Record<GameModeId, string> = {
   training_range: 'Range',
@@ -55,7 +64,7 @@ const MODE_LABELS: Record<GameModeId, string> = {
   heist_racer: 'HeistRacer',
 };
 
-function makeHudSnapshot(engine: CasinoArenaEngine, mode: GameModeId): HudSnapshot {
+function makeHudSnapshot(engine: CasinoArenaEngine, mode: GameModeId, cameraPreset: CameraPreset = 'iso'): HudSnapshot {
   const squad = getActiveSquadPets(engine.kennel);
   return {
     hp: engine.player.hp,
@@ -108,11 +117,23 @@ function makeHudSnapshot(engine: CasinoArenaEngine, mode: GameModeId): HudSnapsh
     overdriveCharge: engine.overdriveCharge,
     anchorCd: engine.anchorCd,
     nextAnchorKind: engine.nextAnchorKind,
+    jumpCd: engine.player.jumpCd,
+    zHeight: engine.player.zHeight,
+    cameraPreset,
   };
 }
 
 export default function App() {
-  const [gameState, setGameState] = useState<AppGameState>('playing');
+  const [gameState, setGameState] = useState<AppGameState>('launcher');
+  const [launcherDest, setLauncherDest] = useState<LauncherDestination>('library');
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
+  const [launcherGames, setLauncherGames] = useState<LauncherGameEntry[]>(() => loadLauncherGames());
+  const [hasActiveSession, setHasActiveSession] = useState(false);
+  const [activeGameTitle, setActiveGameTitle] = useState('Training Range');
+  const [workshopDraft, setWorkshopDraft] = useState<LauncherGameEntry>(() => ({
+    ...loadLauncherGames()[1],
+    config: { ...loadLauncherGames()[1].config },
+  }));
   const [gameMode, setGameMode] = useState<GameModeId>('training_range');
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [rollState, setRollState] = useState<RollState>('IDLE');
@@ -122,22 +143,23 @@ export default function App() {
   const [levelChoices, setLevelChoices] = useState<LevelDraftDef[] | null>(null);
   const [openedHideoutFromArena, setOpenedHideoutFromArena] = useState(false);
 
-  // Mechanics Lab / Sandbox state
+  // Mechanics Lab & Display/VFX state (bloom/effects & damage text default OFF)
   const [labOpen, setLabOpen] = useState(false);
   const [godMode, setGodMode] = useState(false);
   const [timeScale, setTimeScale] = useState(1);
   const [simPaused, setSimPaused] = useState(false);
+  const [neonVfx, setNeonVfx] = useState(false);
+  const [showDamageText, setShowDamageText] = useState(false);
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const gameStateRef = useRef<AppGameState>('playing');
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const rendererRef = useRef<ArenaRenderer3D | null>(null);
+  const cameraPresetRef = useRef<CameraPreset>('iso');
+  const gameStateRef = useRef<AppGameState>('launcher');
   const timeScaleRef = useRef(1);
   const simPausedRef = useRef(false);
   const keysPressedRef = useRef<Set<string>>(new Set());
   const mouseDownRef = useRef(false);
-  const aimCanvasRef = useRef<{ x: number; y: number }>({
-    x: CONFIG.ARENA_WIDTH / 2 + 90,
-    y: CONFIG.ARENA_HEIGHT / 2,
-  });
+  const lastMouseClientRef = useRef<{ x: number; y: number } | null>(null);
   const suspenseTimerRef = useRef<number | null>(null);
 
   const engineRef = useRef<CasinoArenaEngine | null>(null);
@@ -183,6 +205,24 @@ export default function App() {
   useEffect(() => {
     simPausedRef.current = simPaused;
   }, [simPaused]);
+
+  useEffect(() => {
+    rendererRef.current?.setNeonVfx(neonVfx);
+  }, [neonVfx]);
+
+  useEffect(() => {
+    rendererRef.current?.setShowDamageText(showDamageText);
+  }, [showDamageText]);
+
+  useEffect(() => {
+    saveLauncherGames(launcherGames);
+  }, [launcherGames]);
+
+  useEffect(() => {
+    if (gameState !== 'launcher' || launcherDest !== 'developer') return;
+    const id = window.setInterval(() => setShopTick((t) => t + 1), 300);
+    return () => window.clearInterval(id);
+  }, [gameState, launcherDest]);
 
   const enterHideout = useCallback(
     (fromArena = false) => {
@@ -315,14 +355,93 @@ export default function App() {
     setSummary(null);
     setRollState('IDLE');
     setOpenedHideoutFromArena(false);
+    setHasActiveSession(true);
+    setActiveGameTitle(MODE_LABELS[activeMode] ?? activeMode);
     setDraftMap(generateAtlasMap(1, fresh.rng));
-    setHud(makeHudSnapshot(fresh, activeMode));
+    setHud(makeHudSnapshot(fresh, activeMode, cameraPresetRef.current));
     syncBodyState('playing');
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    canvasRef.current?.focus();
+    rendererRef.current?.getDomElement().focus();
   }, [enterHideout, godMode, handleGameOver, handleLevelDraft, syncBodyState]);
+
+  const launchEntry = useCallback(
+    (entry: LauncherGameEntry) => {
+      if (suspenseTimerRef.current) {
+        window.clearTimeout(suspenseTimerRef.current);
+        suspenseTimerRef.current = null;
+      }
+      AudioFX.init();
+      const mappedMode: GameModeId =
+        entry.config.baseStage === 'blank'
+          ? 'new_game'
+          : (entry.config.baseStage as GameModeId);
+      gameModeRef.current = mappedMode;
+      setGameMode(mappedMode);
+
+      engineRef.current?.persistMeta();
+      const prevKennel = engineRef.current?.kennel;
+      const prevTier = engineRef.current?.highestTier ?? 1;
+      const fresh = new CasinoArenaEngine(
+        (Date.now() ^ 0x9e3779b9) >>> 0,
+        {
+          onWaveClear: () => enterHideout(false),
+          onGameOver: handleGameOver,
+          onLevelDraft: handleLevelDraft,
+          onSound: (kind, arg) => {
+            if (kind === 'shot') AudioFX.playShot(arg ?? 0);
+            else if (kind === 'hit') AudioFX.playHit(false);
+            else if (kind === 'heavy') AudioFX.playHit(true);
+            else if (kind === 'dash') AudioFX.playDash();
+            else if (kind === 'snare') AudioFX.playSnare();
+            else if (kind === 'coin') AudioFX.playCoin();
+            else if (kind === 'beam') AudioFX.playLootBeam(arg ?? 1);
+          },
+        },
+        prevKennel,
+        prevTier
+      );
+      fresh.godMode = godMode;
+      fresh.applyMechanicConfig(entry.config);
+
+      engineRef.current = fresh;
+      setTimeScale(entry.config.timeScale);
+      cameraPresetRef.current = entry.config.cameraPreset;
+      rendererRef.current?.setCameraPreset(entry.config.cameraPreset);
+      rendererRef.current?.setSkinPreset(entry.config.skinPreset);
+
+      setLauncherGames((prev) =>
+        prev.map((g) => (g.id === entry.id ? { ...g, lastPlayedAt: Date.now() } : g))
+      );
+      keysPressedRef.current.clear();
+      mouseDownRef.current = false;
+      setLevelChoices(null);
+      setSummary(null);
+      setRollState('IDLE');
+      setOpenedHideoutFromArena(false);
+      setHasActiveSession(true);
+      setActiveGameTitle(entry.title);
+      setDraftMap(generateAtlasMap(1, fresh.rng));
+      setHud(makeHudSnapshot(fresh, mappedMode, entry.config.cameraPreset));
+      syncBodyState('playing');
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      rendererRef.current?.getDomElement().focus();
+    },
+    [enterHideout, godMode, handleGameOver, handleLevelDraft, syncBodyState]
+  );
+
+  const openLauncher = useCallback(
+    (dest: LauncherDestination = 'library') => {
+      keysPressedRef.current.clear();
+      mouseDownRef.current = false;
+      setLauncherDest(dest);
+      syncBodyState('launcher');
+    },
+    [syncBodyState]
+  );
 
   const toggleAudio = useCallback(() => {
     const next = AudioFX.toggle();
@@ -338,35 +457,41 @@ export default function App() {
   }, [syncBodyState]);
 
   const resumeGame = useCallback(() => {
-    if (gameStateRef.current === 'paused' || gameStateRef.current === 'shop') {
+    if (
+      gameStateRef.current === 'paused' ||
+      gameStateRef.current === 'shop' ||
+      gameStateRef.current === 'launcher'
+    ) {
       keysPressedRef.current.clear();
       mouseDownRef.current = false;
       setOpenedHideoutFromArena(false);
       syncBodyState('playing');
-      canvasRef.current?.focus();
+      rendererRef.current?.getDomElement().focus();
     }
   }, [syncBodyState]);
 
-  const screenToCanvas = useCallback((clientX: number, clientY: number) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: CONFIG.ARENA_WIDTH / 2, y: CONFIG.ARENA_HEIGHT / 2 };
-    const rect = canvas.getBoundingClientRect();
-    const sx = CONFIG.ARENA_WIDTH / Math.max(1, rect.width);
-    const sy = CONFIG.ARENA_HEIGHT / Math.max(1, rect.height);
+  const getAimWorld = useCallback(() => {
+    const engine = engineRef.current;
+    const r3d = rendererRef.current;
+    const mc = lastMouseClientRef.current;
+    if (r3d && mc) {
+      return r3d.screenToWorld(mc.x, mc.y);
+    }
+    if (!engine) return { x: CONFIG.ARENA_WIDTH / 2 + 90, y: CONFIG.ARENA_HEIGHT / 2 };
     return {
-      x: (clientX - rect.left) * sx,
-      y: (clientY - rect.top) * sy,
+      x: engine.player.x + (engine.player.facing || 1) * 110,
+      y: engine.player.y,
     };
   }, []);
 
-  const getAimWorld = useCallback(() => {
-    const engine = engineRef.current;
-    const c = aimCanvasRef.current;
-    if (!engine) return { x: c.x, y: c.y };
-    return {
-      x: c.x + (engine.player.x - engine.width / 2),
-      y: c.y + (engine.player.y - engine.height / 2),
-    };
+  const handleCycleCamera = useCallback(() => {
+    const r3d = rendererRef.current;
+    if (!r3d) return;
+    const next = r3d.cycleCameraPreset();
+    cameraPresetRef.current = next;
+    if (engineRef.current) {
+      setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, next));
+    }
   }, []);
 
   useEffect(() => {
@@ -409,30 +534,30 @@ export default function App() {
           const aim = getAimWorld();
           engineRef.current!.activeElemTool = 'water';
           engineRef.current!.castElementalTool(aim.x, aim.y);
-          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current));
+          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current, cameraPresetRef.current));
         } else if (code === 'Digit2' && !e.repeat) {
           const aim = getAimWorld();
           engineRef.current!.activeElemTool = 'oil';
           engineRef.current!.castElementalTool(aim.x, aim.y);
-          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current));
+          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current, cameraPresetRef.current));
         } else if (code === 'Digit3' && !e.repeat) {
           const aim = getAimWorld();
           engineRef.current!.activeElemTool = 'fire';
           engineRef.current!.castElementalTool(aim.x, aim.y);
-          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current));
+          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current, cameraPresetRef.current));
         } else if (code === 'Digit4' && !e.repeat) {
           const aim = getAimWorld();
           engineRef.current!.activeElemTool = 'shock';
           engineRef.current!.castElementalTool(aim.x, aim.y);
-          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current));
+          setHud(makeHudSnapshot(engineRef.current!, gameModeRef.current, cameraPresetRef.current));
         } else if (code === 'KeyQ' && !e.repeat) {
           const aim = getAimWorld();
           engineRef.current?.castElementalTool(aim.x, aim.y);
-          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
+          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
         } else if ((code === 'KeyC' || code === 'Tab') && !e.repeat) {
           e.preventDefault();
           engineRef.current?.cyclePlayerArm();
-          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
+          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
         } else if (code === 'KeyJ') {
           const aim = getAimWorld();
           engineRef.current?.firePlayerPrimary(aim.x, aim.y, { forceCharged: e.shiftKey });
@@ -442,15 +567,20 @@ export default function App() {
           const ix = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
           const iy = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
           engineRef.current?.triggerDash(ix, iy);
+        } else if (code === 'KeyV' && !e.repeat) {
+          engineRef.current?.triggerJump();
+          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
+        } else if (code === 'KeyB' && !e.repeat) {
+          handleCycleCamera();
         } else if (code === 'KeyF' && !e.repeat) {
           engineRef.current?.triggerSquadBurst();
         } else if (code === 'KeyE' && !e.repeat) {
           engineRef.current?.triggerSnare();
-          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
+          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
         } else if (code === 'KeyG' && !e.repeat) {
           const aim = getAimWorld();
           engineRef.current?.deployComboAnchor(aim.x, aim.y);
-          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
+          if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
         }
         keysPressedRef.current.add(code);
       } else if (state === 'paused') {
@@ -484,72 +614,63 @@ export default function App() {
       window.removeEventListener('blur', clearInputs);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [enterHideout, getAimWorld, openedHideoutFromArena, pauseGame, resumeGame, startNewRun, toggleAudio]);
+  }, [enterHideout, getAimWorld, handleCycleCamera, openedHideoutFromArena, pauseGame, resumeGame, startNewRun, toggleAudio]);
 
   useEffect(() => {
-    if (gameState !== 'playing') {
-      const engine = engineRef.current;
-      const canvas = canvasRef.current;
-      const ctx = canvas?.getContext('2d');
-      if (engine && ctx) {
-        renderArenaFrame(ctx, engine, null, false);
-      }
-      return;
-    }
+    const container = viewportRef.current;
+    if (!container) return;
 
-    let rafId = 0;
-    let lastTime = performance.now();
+    const r3d = new ArenaRenderer3D(container);
+    r3d.setNeonVfx(neonVfx);
+    r3d.setShowDamageText(showDamageText);
+    rendererRef.current = r3d;
+    const ro = new ResizeObserver(() => r3d.resize());
+    ro.observe(container);
+
     let hudSyncAccum = 0;
     let lastSig = '';
 
-    const frame = (now: number) => {
-      const rawDt = Math.max(0.001, (now - lastTime) / 1000);
-      lastTime = now;
-
+    r3d.startLoop((rawDt) => {
       const engine = engineRef.current;
-      const canvas = canvasRef.current;
       const state = gameStateRef.current;
+      if (!engine) return;
 
-      if (engine && canvas) {
-        const ctx = canvas.getContext('2d');
-        if (state === 'playing' && !simPausedRef.current) {
-          const keys = keysPressedRef.current;
-          const ix = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
-          const iy = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
-          const aim = getAimWorld();
-          const scaledDt = Math.min(rawDt, 0.05) * timeScaleRef.current;
-          engine.step(scaledDt, {
-            x: ix,
-            y: iy,
-            aimX: aim.x,
-            aimY: aim.y,
-            firing: mouseDownRef.current,
-          });
+      const aim = getAimWorld();
+      if (state === 'playing' && !simPausedRef.current) {
+        const keys = keysPressedRef.current;
+        const ix = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+        const iy = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
+        const scaledDt = Math.min(rawDt, 0.05) * timeScaleRef.current;
+        engine.step(scaledDt, {
+          x: ix,
+          y: iy,
+          aimX: aim.x,
+          aimY: aim.y,
+          firing: mouseDownRef.current,
+        });
 
-          hudSyncAccum += rawDt;
-          if (hudSyncAccum >= 0.12) {
-            hudSyncAccum = 0;
-            const dps = Math.round(engine.getRollingDps(5));
-            const spdKmh = Math.round(Math.hypot(engine.player.vx, engine.player.vy) * 0.45);
-            const sig = `${Math.round(engine.player.hp)}|${engine.quota}|${engine.xp}|${engine.shop.gold}|${engine.forge.shards}|${engine.kennel.eggs.length}|${Math.ceil(engine.waveTimer)}|${engine.activeArm}|${engine.activeElemTool}|${Math.ceil(engine.player.dashCd)}|${engine.player.dashCharges}|${Math.ceil(engine.player.burstCd)}|${Math.ceil(engine.player.snareCd)}|${engine.bossSpawnedForWave}|${engine.bossDefeated}|${engine.enemies.length}|${dps}|${Math.round(engine.peakHit)}|${engine.reactionCounts.total}|${engine.heistPhase}|${engine.heatLevel}|${Math.ceil(engine.portalCountdown)}|${Math.round(engine.overdriveCharge)}|${spdKmh}|${Math.ceil(engine.anchorCd * 10)}|${engine.nextAnchorKind}`;
-            if (sig !== lastSig) {
-              lastSig = sig;
-              setHud(makeHudSnapshot(engine, gameModeRef.current));
-            }
+        hudSyncAccum += rawDt;
+        if (hudSyncAccum >= 0.12) {
+          hudSyncAccum = 0;
+          const dps = Math.round(engine.getRollingDps(5));
+          const spdKmh = Math.round(Math.hypot(engine.player.vx, engine.player.vy) * 0.45);
+          const sig = `${Math.round(engine.player.hp)}|${engine.quota}|${engine.xp}|${engine.shop.gold}|${engine.forge.shards}|${engine.kennel.eggs.length}|${Math.ceil(engine.waveTimer)}|${engine.activeArm}|${engine.activeElemTool}|${Math.ceil(engine.player.dashCd)}|${engine.player.dashCharges}|${Math.ceil(engine.player.burstCd)}|${Math.ceil(engine.player.snareCd)}|${engine.bossSpawnedForWave}|${engine.bossDefeated}|${engine.enemies.length}|${dps}|${Math.round(engine.peakHit)}|${engine.reactionCounts.total}|${engine.heistPhase}|${engine.heatLevel}|${Math.ceil(engine.portalCountdown)}|${Math.round(engine.overdriveCharge)}|${spdKmh}|${Math.ceil(engine.anchorCd * 10)}|${engine.nextAnchorKind}|${Math.ceil(engine.player.jumpCd * 10)}|${Math.round(engine.player.zHeight)}|${cameraPresetRef.current}`;
+          if (sig !== lastSig) {
+            lastSig = sig;
+            setHud(makeHudSnapshot(engine, gameModeRef.current, cameraPresetRef.current));
           }
-        }
-
-        if (ctx) {
-          renderArenaFrame(ctx, engine, getAimWorld(), false);
         }
       }
 
-      rafId = requestAnimationFrame(frame);
-    };
+      r3d.syncAndRender(engine, aim, rawDt);
+    });
 
-    rafId = requestAnimationFrame(frame);
-    return () => cancelAnimationFrame(rafId);
-  }, [gameState, getAimWorld]);
+    return () => {
+      ro.disconnect();
+      r3d.dispose();
+      rendererRef.current = null;
+    };
+  }, [getAimWorld]);
 
   // Sandbox Lab Handlers
   const handleToggleGod = () => {
@@ -566,9 +687,8 @@ export default function App() {
     const iy = (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0) - (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0);
     const aim = getAimWorld();
     engine.step(0.016, { x: ix, y: iy, aimX: aim.x, aimY: aim.y, firing: mouseDownRef.current });
-    setHud(makeHudSnapshot(engine, gameModeRef.current));
-    const ctx = canvasRef.current?.getContext('2d');
-    if (ctx) renderArenaFrame(ctx, engine, aim, false);
+    setHud(makeHudSnapshot(engine, gameModeRef.current, cameraPresetRef.current));
+    rendererRef.current?.syncAndRender(engine, aim, 0.016);
   };
 
   const handleSpawnEnemy = (kind: EnemyArchetype) => {
@@ -1058,52 +1178,46 @@ export default function App() {
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
-    canvasRef.current?.focus();
+    rendererRef.current?.getDomElement().focus();
   };
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-[#0B0F17] flex items-center justify-center">
-      <div className="relative w-full h-full flex items-center justify-center">
-        <canvas
-          ref={canvasRef}
-          data-testid="arena-canvas"
-          tabIndex={0}
-          width={CONFIG.ARENA_WIDTH}
-          height={CONFIG.ARENA_HEIGHT}
-          onContextMenu={(e) => e.preventDefault()}
-          onMouseMove={(e) => {
-            aimCanvasRef.current = screenToCanvas(e.clientX, e.clientY);
-          }}
-          onMouseDown={(e) => {
-            if (gameStateRef.current !== 'playing' || levelChoices) return;
-            AudioFX.init();
-            aimCanvasRef.current = screenToCanvas(e.clientX, e.clientY);
+      <div
+        ref={viewportRef}
+        onContextMenu={(e) => e.preventDefault()}
+        onMouseMove={(e) => {
+          lastMouseClientRef.current = { x: e.clientX, y: e.clientY };
+        }}
+        onMouseDown={(e) => {
+          if (gameStateRef.current !== 'playing' || levelChoices) return;
+          AudioFX.init();
+          lastMouseClientRef.current = { x: e.clientX, y: e.clientY };
+          const aim = getAimWorld();
+          if (e.button === 2) {
+            engineRef.current?.castElementalTool(aim.x, aim.y);
+          } else if (e.button === 0) {
+            mouseDownRef.current = true;
+            engineRef.current?.handlePrimaryPress(aim.x, aim.y);
+          }
+        }}
+        onMouseUp={(e) => {
+          if (e.button === 0) {
+            mouseDownRef.current = false;
+            lastMouseClientRef.current = { x: e.clientX, y: e.clientY };
             const aim = getAimWorld();
-            if (e.button === 2) {
-              engineRef.current?.castElementalTool(aim.x, aim.y);
-            } else if (e.button === 0) {
-              mouseDownRef.current = true;
-              engineRef.current?.handlePrimaryPress(aim.x, aim.y);
-            }
-          }}
-          onMouseUp={(e) => {
-            if (e.button === 0) {
-              mouseDownRef.current = false;
-              aimCanvasRef.current = screenToCanvas(e.clientX, e.clientY);
-              const aim = getAimWorld();
-              engineRef.current?.handlePrimaryRelease(aim.x, aim.y);
-            }
-          }}
-          onMouseLeave={() => {
-            if (mouseDownRef.current) {
-              mouseDownRef.current = false;
-              const aim = getAimWorld();
-              engineRef.current?.handlePrimaryRelease(aim.x, aim.y);
-            }
-          }}
-          className="w-full h-full max-w-[1320px] max-h-[840px] object-contain border border-slate-800 outline-none cursor-crosshair"
-        />
-      </div>
+            engineRef.current?.handlePrimaryRelease(aim.x, aim.y);
+          }
+        }}
+        onMouseLeave={() => {
+          if (mouseDownRef.current) {
+            mouseDownRef.current = false;
+            const aim = getAimWorld();
+            engineRef.current?.handlePrimaryRelease(aim.x, aim.y);
+          }
+        }}
+        className="relative w-full h-full max-w-[1320px] max-h-[840px] border border-slate-800 outline-none cursor-crosshair overflow-hidden"
+      />
 
       {gameState === 'playing' && (
         <PlayingHud
@@ -1142,14 +1256,14 @@ export default function App() {
               const aim = getAimWorld();
               engineRef.current.activeElemTool = tool;
               engineRef.current.castElementalTool(aim.x, aim.y);
-              setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
+              setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
             }
           }}
           onCycleArm={() => {
             if (engineRef.current) {
               engineRef.current.cyclePlayerArm();
-              setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
-              canvasRef.current?.focus();
+              setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
+              rendererRef.current?.getDomElement().focus();
             }
           }}
           onTriggerDash={() => {
@@ -1161,17 +1275,24 @@ export default function App() {
           onTriggerBurst={() => engineRef.current?.triggerSquadBurst()}
           onTriggerSnare={() => {
             engineRef.current?.triggerSnare();
-            if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
+            if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
+          }}
+          onTriggerJump={() => {
+            engineRef.current?.triggerJump();
+            if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
+            rendererRef.current?.getDomElement().focus();
           }}
           onDeployAnchor={() => {
             if (engineRef.current) {
               const aim = getAimWorld();
               engineRef.current.deployComboAnchor(aim.x, aim.y);
-              setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
-              canvasRef.current?.focus();
+              setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
+              rendererRef.current?.getDomElement().focus();
             }
           }}
+          onCycleCamera={handleCycleCamera}
           onExtractPortal={() => engineRef.current?.extractNow()}
+          onOpenLauncher={() => openLauncher('library')}
           onOpenMenu={pauseGame}
           onOpenHideout={() => enterHideout(true)}
           onToggleMute={toggleAudio}
@@ -1186,9 +1307,9 @@ export default function App() {
           onPick={(id) => {
             engineRef.current?.applyLevelDraft(id);
             setLevelChoices(null);
-            if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current));
+            if (engineRef.current) setHud(makeHudSnapshot(engineRef.current, gameModeRef.current, cameraPresetRef.current));
             AudioFX.playCoin(2);
-            canvasRef.current?.focus();
+            rendererRef.current?.getDomElement().focus();
           }}
         />
       )}
@@ -1228,12 +1349,12 @@ export default function App() {
             if (!engine) return;
             setOpenedHideoutFromArena(false);
             engine.setupWave(draftMap.tier, draftMap);
-            setHud(makeHudSnapshot(engine, gameModeRef.current));
+            setHud(makeHudSnapshot(engine, gameModeRef.current, cameraPresetRef.current));
             syncBodyState('playing');
             if (document.activeElement instanceof HTMLElement) {
               document.activeElement.blur();
             }
-            canvasRef.current?.focus();
+            rendererRef.current?.getDomElement().focus();
           }}
         />
       )}
@@ -1246,12 +1367,20 @@ export default function App() {
           savedEggsCount={engineRef.current.kennel.eggs.length}
           audioEnabled={audioEnabled}
           labOpen={labOpen}
+          neonVfx={neonVfx}
+          showDamageText={showDamageText}
+          combatLog={engineRef.current.combatLog}
+          rollingDps={engineRef.current.getRollingDps(5)}
+          peakHit={engineRef.current.peakHit}
+          reactionsTotal={engineRef.current.reactionCounts.total}
+          reactionBreakdown={engineRef.current.reactionCounts}
           metaUpgrades={engineRef.current.metaUpgrades}
           bankedShards={engineRef.current.forge.shards}
           onUpgradeDash={handleUpgradeDash}
           onUpgradeStartTier={handleUpgradeStartTier}
           onUpgradeHaste={handleUpgradeHaste}
           onResume={resumeGame}
+          onOpenLauncher={() => openLauncher('library')}
           onSelectMode={(mode) => startNewRun(mode)}
           onOpenHideout={() => enterHideout(true)}
           onUnlockAllTiers={() => {
@@ -1277,7 +1406,186 @@ export default function App() {
             resumeGame();
           }}
           onToggleAudio={toggleAudio}
+          onToggleNeonVfx={() => setNeonVfx((v) => !v)}
+          onToggleDamageText={() => setShowDamageText((v) => !v)}
+          onResetMetrics={handleResetMetrics}
+          onClearCombatLog={() => {
+            engineRef.current?.clearCombatLog();
+            setShopTick((t) => t + 1);
+          }}
           onRestart={() => startNewRun()}
+        />
+      )}
+
+      {gameState === 'launcher' && engineRef.current && (
+        <LauncherShell
+          destination={launcherDest}
+          hasActiveSession={hasActiveSession}
+          activeGameTitle={activeGameTitle}
+          games={launcherGames}
+          libraryFilter={libraryFilter}
+          workshopDraft={workshopDraft}
+          perf={(() => {
+            const eng = engineRef.current!;
+            const rStats = rendererRef.current?.getPerfStats() ?? {
+              frameMs: 16.7,
+              fps: 60,
+              isSoftwareGl: false,
+              drawCalls: 0,
+              triangles: 0,
+            };
+            const snap: DeveloperPerfSnapshot = {
+              ...rStats,
+              enemies: eng.enemies.length,
+              projectiles: eng.projectiles.length,
+              pickups: eng.pickups.length,
+              floorCells: eng.floor.cells.size,
+              anchors: eng.comboAnchors.length,
+              steamClouds: eng.steamClouds.length,
+              rollingDps: eng.getRollingDps(5),
+              peakHit: eng.peakHit,
+              reactionsTotal: eng.reactionCounts.total,
+              highestTier: eng.highestTier,
+              bankedShards: eng.forge.shards,
+              petsCount: eng.kennel.pets.length,
+              eggsCount: eng.kennel.eggs.length,
+              combatLog: eng.combatLog,
+            };
+            return snap;
+          })()}
+          neonVfx={neonVfx}
+          showDamageText={showDamageText}
+          audioEnabled={audioEnabled}
+          godMode={godMode}
+          simPaused={simPaused}
+          timeScale={timeScale}
+          cameraPreset={cameraPresetRef.current}
+          onChangeDestination={setLauncherDest}
+          onChangeLibraryFilter={setLibraryFilter}
+          onResumeSession={resumeGame}
+          onLaunchGame={launchEntry}
+          onToggleFavorite={(id) =>
+            setLauncherGames((prev) =>
+              prev.map((g) => (g.id === id ? { ...g, favorite: !g.favorite } : g))
+            )
+          }
+          onToggleArchive={(id) =>
+            setLauncherGames((prev) =>
+              prev.map((g) =>
+                g.id === id
+                  ? { ...g, status: g.status === 'archived' ? 'experiment' : 'archived' }
+                  : g
+              )
+            )
+          }
+          onDeleteGame={(id) =>
+            setLauncherGames((prev) => prev.filter((g) => g.id !== id))
+          }
+          onOpenInWorkshop={(entry) => {
+            setWorkshopDraft({ ...entry, config: { ...entry.config } });
+            setLauncherDest('workshop');
+          }}
+          onCreateNewInWorkshop={() => {
+            setWorkshopDraft({
+              id: `custom_${Date.now()}`,
+              title: 'Untitled Mech Game',
+              subtitle: 'Custom mechanic mix',
+              status: 'in_development',
+              favorite: false,
+              lastPlayedAt: null,
+              builtIn: false,
+              config: {
+                baseStage: 'blank',
+                heistTrack: false,
+                floorAlchemy: true,
+                comboAnchors: true,
+                verticality3d: true,
+                petSwarm: true,
+                obstaclesPlayground: false,
+                startingGold: 15,
+                startingWeapons: 1,
+                timeScale: 1,
+                skinPreset: 'chassis_amber',
+                cameraPreset: 'iso',
+              },
+            });
+            setLauncherDest('workshop');
+          }}
+          onUpdateWorkshopDraft={setWorkshopDraft}
+          onSaveWorkshopGame={(asNew) => {
+            const alreadyExists = launcherGames.some((g) => g.id === workshopDraft.id);
+            if (!asNew && alreadyExists) {
+              setLauncherGames((prev) =>
+                prev.map((g) =>
+                  g.id === workshopDraft.id
+                    ? { ...workshopDraft, config: { ...workshopDraft.config } }
+                    : g
+                )
+              );
+            } else {
+              const newEntry: LauncherGameEntry = {
+                ...workshopDraft,
+                id: `custom_${Date.now()}`,
+                title:
+                  asNew && alreadyExists
+                    ? `${workshopDraft.title} Copy`
+                    : workshopDraft.title || 'Untitled Game',
+                builtIn: false,
+                lastPlayedAt: null,
+                config: { ...workshopDraft.config },
+              };
+              setWorkshopDraft(newEntry);
+              setLauncherGames((prev) => [newEntry, ...prev]);
+            }
+            setLauncherDest('library');
+          }}
+          onLaunchWorkshopPlaytest={() => launchEntry(workshopDraft)}
+          onToggleNeonVfx={() => setNeonVfx((v) => !v)}
+          onToggleDamageText={() => setShowDamageText((v) => !v)}
+          onToggleAudio={toggleAudio}
+          onCycleCamera={() => {
+            handleCycleCamera();
+            setShopTick((t) => t + 1);
+          }}
+          onToggleGod={handleToggleGod}
+          onToggleSimPause={() => setSimPaused((v) => !v)}
+          onSetTimeScale={setTimeScale}
+          onStepFrame={handleStepFrame}
+          onSpawnEnemy={handleSpawnEnemy}
+          onSpawnDummySwarm={handleSpawnDummySwarm}
+          onPaintFloor={handlePaintFloor}
+          onClearEnemies={handleClearEnemies}
+          onGiveWeapon={handleGiveWeapon}
+          onDropEgg={handleDropEgg}
+          onTriggerDraft={() => {
+            handleTriggerDraft();
+            resumeGame();
+          }}
+          onOpenHideout={() => enterHideout(true)}
+          onUnlockAllTiers={() => {
+            if (!engineRef.current) return;
+            engineRef.current.highestTier = 10;
+            engineRef.current.persistMeta();
+            setShopTick((t) => t + 1);
+          }}
+          onResetMeta={() => {
+            clearKennelProgress();
+            const freshMeta = clearMetaUpgrades();
+            if (engineRef.current) {
+              engineRef.current.kennel = createInitialKennel(engineRef.current.rng);
+              engineRef.current.highestTier = 1;
+              engineRef.current.metaUpgrades = freshMeta;
+              engineRef.current.forge.shards = 0;
+              engineRef.current.applyMetaUpgrades();
+            }
+            setShopTick((t) => t + 1);
+          }}
+          onResetLibrary={() => setLauncherGames(cloneDefaultGames())}
+          onClearCombatLog={() => {
+            engineRef.current?.clearCombatLog();
+            setShopTick((t) => t + 1);
+          }}
+          onResetMetrics={handleResetMetrics}
         />
       )}
 

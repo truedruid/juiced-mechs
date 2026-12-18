@@ -59,6 +59,9 @@ export interface HudSnapshot {
   overdriveCharge: number;
   anchorCd: number;
   nextAnchorKind: 'conductive_spike' | 'oil_drum';
+  jumpCd: number;
+  zHeight: number;
+  cameraPreset: 'iso' | 'chase' | 'top';
 }
 
 export interface SandboxControls {
@@ -99,8 +102,11 @@ interface PlayingHudProps {
   onTriggerDash: () => void;
   onTriggerBurst: () => void;
   onTriggerSnare: () => void;
+  onTriggerJump: () => void;
   onDeployAnchor: () => void;
+  onCycleCamera: () => void;
   onExtractPortal: () => void;
+  onOpenLauncher: () => void;
   onOpenMenu: () => void;
   onOpenHideout: () => void;
   onToggleMute: () => void;
@@ -123,8 +129,11 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
   onTriggerDash,
   onTriggerBurst,
   onTriggerSnare,
+  onTriggerJump,
   onDeployAnchor,
+  onCycleCamera,
   onExtractPortal,
+  onOpenLauncher,
   onOpenMenu,
   onOpenHideout,
   onToggleMute,
@@ -148,6 +157,17 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               tabIndex={-1}
               onClick={(e) => {
                 e.currentTarget.blur();
+                onOpenLauncher();
+              }}
+              className="px-2 py-0.5 border border-slate-700 bg-slate-900 hover:border-amber-400 text-slate-200 cursor-pointer"
+            >
+              Launcher
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
                 onOpenMenu();
               }}
               className="px-2 py-0.5 border border-slate-600 bg-slate-900 hover:border-amber-400 text-white font-bold cursor-pointer"
@@ -161,8 +181,6 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
             </span>
             <span className="text-amber-300">G:{Math.round(hud.gold)}</span>
             <span className="text-sky-300">S:{Math.round(hud.shards)}</span>
-            <span className="text-red-300">V:{hud.vaalOrbs}</span>
-            <span className="text-slate-400">E:{hud.enemiesCount}</span>
             <div className="w-16 flex flex-col gap-0.5 ml-1">
               <div className="h-1 bg-slate-900 overflow-hidden" title="Quota">
                 <div className="h-full bg-amber-400" style={{ width: `${quotaPct}%` }} />
@@ -216,6 +234,17 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               tabIndex={-1}
               onClick={(e) => {
                 e.currentTarget.blur();
+                onCycleCamera();
+              }}
+              className={btn}
+            >
+              [B] Cam:{hud.cameraPreset.toUpperCase()}
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
                 onToggleMute();
               }}
               className={btn}
@@ -262,28 +291,6 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
                 PORTAL:{Math.ceil(hud.portalCountdown)}s
               </span>
             )}
-          </div>
-        )}
-
-        {/* Live DPS & Reaction Meter (Training Range) */}
-        {hud.isTrainingRange && (
-          <div className="pointer-events-auto self-start flex flex-wrap items-center gap-2 bg-[#0b0f17]/85 border border-slate-800 px-2 py-1 text-[11px]">
-            <span className="text-emerald-300 font-bold">DPS(5s): {Math.round(hud.rollingDps)}</span>
-            <span className="text-amber-300">Peak: {Math.round(hud.peakHit)}</span>
-            <span className="text-sky-300">
-              Rx:{hud.reactionsTotal} (Stm:{hud.reactionBreakdown.steam} Oil:{hud.reactionBreakdown.transmute_oil} Ign:{hud.reactionBreakdown.ignite_pool} Shk:{hud.reactionBreakdown.shock_pool} Ovl:{hud.reactionBreakdown.overload})
-            </span>
-            <button
-              type="button"
-              tabIndex={-1}
-              onClick={(e) => {
-                e.currentTarget.blur();
-                sandbox.onResetMetrics();
-              }}
-              className="px-1.5 py-0.5 border border-slate-700 bg-slate-900 hover:border-slate-400 text-slate-300 cursor-pointer"
-            >
-              Reset Meter
-            </button>
           </div>
         )}
       </div>
@@ -502,19 +509,6 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
               : 'Bolts'}
           </button>
 
-          <button
-            type="button"
-            tabIndex={-1}
-            onClick={(e) => {
-              e.currentTarget.blur();
-              onOpenHideout();
-            }}
-            title={hud.weaponLabels.join(', ')}
-            className="px-2 py-1 border border-slate-800 bg-slate-900/60 text-slate-300 hover:border-slate-500 cursor-pointer"
-          >
-            Gear:{hud.weaponsCount}/6 · Pets:{hud.petsCount}
-          </button>
-
           <span className="text-slate-700">|</span>
 
           {/* Elemental Tools */}
@@ -566,6 +560,19 @@ export const PlayingHud: React.FC<PlayingHudProps> = ({
           >
             [SPC] Dash{hud.dashMaxCharges > 1 ? ` ${hud.dashCharges}/${hud.dashMaxCharges}` : ''}
             {hud.dashCd > 0.05 && hud.dashCharges < hud.dashMaxCharges ? ` ${Math.ceil(hud.dashCd)}s` : ''}
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onTriggerJump();
+            }}
+            className={btn}
+          >
+            [V] {hud.zHeight > 12 ? 'Air' : 'Boost'}
+            {hud.jumpCd > 0.05 ? ` ${hud.jumpCd.toFixed(1)}` : ''}
           </button>
 
           <button
